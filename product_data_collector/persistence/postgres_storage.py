@@ -569,9 +569,8 @@ def _save_product_batch(connection: Connection[Any], rows: list[dict[str, Any]])
         product_ids.update(_product_ids(connection, unique_rows[0]["platform"], missing_external_ids))
     _bulk_insert_history(connection, history_plans, product_ids)
     if uses_current_storage():
-        from .product_options import save_options
-        for row in fresh_rows:
-            save_options(connection, product_ids[row["external_product_id"]], row)
+        from .product_options import save_options_batch
+        save_options_batch(connection, ((product_ids[row["external_product_id"]], row) for row in fresh_rows))
         # Even a stale replay can resolve events left unlinked by an earlier writer.
         connection.execute(
             "UPDATE product_events e SET product_id=p.id FROM products p "

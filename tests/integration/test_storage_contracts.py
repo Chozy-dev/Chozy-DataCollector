@@ -118,6 +118,31 @@ def test_current_options_old_equal_and_partial_observations(db):
     assert db.execute("SELECT membership_status FROM product_options WHERE source_option_id='001'").fetchone()["membership_status"] == "missing"
 
 
+def test_option_batch_marks_missing_for_each_complete_product_only(db):
+    save(db, product("A"))
+    save(db, product("B"))
+    save(db, product("C"))
+
+    observations = [
+        product("A", at=NEW, options=[]),
+        product("B", at=NEW, options=[], optionsComplete=False),
+        product("C", at=NEW, price=300),
+    ]
+    rows = [storage._snapshot_row("ownerclan", NEW, p) for p in observations]
+    assert storage._save_product_batch_with_retry(db, rows) == 3
+
+    options = db.execute("""
+        SELECT p.external_product_id, o.membership_status, o.price
+        FROM product_options o JOIN products p ON p.id=o.product_id
+        ORDER BY p.external_product_id
+    """).fetchall()
+    assert options == [
+        {"external_product_id": "A", "membership_status": "missing", "price": 100},
+        {"external_product_id": "B", "membership_status": "present", "price": 100},
+        {"external_product_id": "C", "membership_status": "present", "price": 300},
+    ]
+
+
 def test_unresolved_option_event_preserved_and_mapping_must_match_product(db):
     save_events(db, [event(kind="optionPriceIncreased", title="red"), event("B", kind="optionSoldout")])
     save(db, product())

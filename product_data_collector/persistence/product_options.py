@@ -6,34 +6,74 @@ from product_data_collector.domain.current_state import option_states
 from .storage_values import json_safe
 
 
-def save_options(connection, product_id, row):
-    options = option_states(row["platform"], row.get("options_payload", []), row.get("prices_payload"))
-    columns = (
-        "option_identity", "source_option_id", "identity_status", "option_name", "attributes",
-        "price", "price_meaning", "price_confidence", "stock_quantity", "stock_is_infinite",
-        "status", "status_basis", "raw_option",
-    )
-    query = f"""INSERT INTO product_options(product_id, {','.join(columns)}, last_observed_at, membership_observed_at)
-        VALUES ({','.join(['%s'] * (len(columns) + 3))})
-        ON CONFLICT (product_id, option_identity) DO UPDATE SET
-        {','.join(f'{c}=EXCLUDED.{c}' for c in columns[1:])},
-        last_observed_at=EXCLUDED.last_observed_at, membership_status='present',
+_OPTION_COLUMNS = (
+    ("product_id", "bigint"),
+    ("option_identity", "text"),
+    ("source_option_id", "text"),
+    ("identity_status", "text"),
+    ("option_name", "text"),
+    ("attributes", "jsonb"),
+    ("price", "numeric"),
+    ("price_meaning", "text"),
+    ("price_confidence", "text"),
+    ("stock_quantity", "numeric"),
+    ("stock_is_infinite", "boolean"),
+    ("status", "text"),
+    ("status_basis", "text"),
+    ("raw_option", "jsonb"),
+    ("last_observed_at", "timestamptz"),
+)
+_OPTION_NAMES = ", ".join(name for name, _ in _OPTION_COLUMNS)
+_OPTION_ARRAYS = ", ".join(f"%s::{kind}[]" for _, kind in _OPTION_COLUMNS)
+_OPTION_FIELDS = ", ".join(f"{name}=EXCLUDED.{name}" for name, _ in _OPTION_COLUMNS[2:])
+_UPSERT_OPTIONS = f"""
+    INSERT INTO product_options ({_OPTION_NAMES}, membership_observed_at)
+    SELECT {_OPTION_NAMES}, last_observed_at
+    FROM unnest({_OPTION_ARRAYS}) AS incoming({_OPTION_NAMES})
+    ON CONFLICT (product_id, option_identity) DO UPDATE SET
+        {_OPTION_FIELDS}, membership_status='present',
         membership_observed_at=EXCLUDED.membership_observed_at
-        WHERE EXCLUDED.last_observed_at > product_options.last_observed_at
-          AND EXCLUDED.last_observed_at > product_options.membership_observed_at"""
-    if options:
-        with connection.cursor() as cursor:
-            cursor.executemany(query, [
-                (product_id, *(Jsonb(json_safe(o[c])) if c in {"attributes", "raw_option"} else o[c] for c in columns),
-                 row["collected_at"], row["collected_at"]) for o in options
-            ])
-    if row.get("options_complete"):
-        connection.execute(
-            "UPDATE product_options SET membership_status='missing', membership_observed_at=%s "
-            "WHERE product_id=%s AND NOT (option_identity=ANY(%s)) AND membership_observed_at < %s "
-            "AND membership_status <> 'deleted'",
-            (row["collected_at"], product_id, [o["option_identity"] for o in options], row["collected_at"]),
-        )
+    WHERE EXCLUDED.last_observed_at > product_options.last_observed_at
+      AND EXCLUDED.last_observed_at > product_options.membership_observed_at
+"""
+_MARK_MISSING = """
+    UPDATE product_options AS o
+    SET membership_status='missing', membership_observed_at=incoming.observed_at
+    FROM jsonb_to_recordset(%s) AS incoming(product_id bigint, observed_at timestamptz, identities text[])
+    WHERE o.product_id=incoming.product_id
+      AND NOT (o.option_identity=ANY(incoming.identities))
+      AND o.membership_observed_at < incoming.observed_at
+      AND o.membership_status <> 'deleted'
+"""
+
+
+def save_options(connection, product_id, row):
+    save_options_batch(connection, [(product_id, row)])
+
+
+def save_options_batch(connection, product_rows):
+    """Save options for distinct, already locked parent products in one transaction."""
+    option_rows = []
+    complete = []
+    for product_id, row in product_rows:
+        observed_at = row["collected_at"]
+        options = option_states(row["platform"], row.get("options_payload", []), row.get("prices_payload"))
+        for option in options:
+            values = (
+                Jsonb(json_safe(option[name])) if kind == "jsonb" else option[name]
+                for name, kind in _OPTION_COLUMNS[1:-1]
+            )
+            option_rows.append((product_id, *values, observed_at))
+        if row.get("options_complete"):
+            complete.append({
+                "product_id": product_id,
+                "observed_at": observed_at.isoformat(),
+                "identities": [option["option_identity"] for option in options],
+            })
+    if option_rows:
+        connection.execute(_UPSERT_OPTIONS, [list(column) for column in zip(*option_rows)])
+    if complete:
+        connection.execute(_MARK_MISSING, (Jsonb(complete),))
 
 
 def link_event_option(connection, event_id, option_id, *, evidence):
