@@ -83,8 +83,8 @@ def test_option_storage_receives_final_price_and_original_adjustment():
     row = dome_row(hid="1")
     connection = MagicMock()
     save_options(connection, 123, row)
-    query, records = connection.cursor.return_value.__enter__.return_value.executemany.call_args.args
-    record = records[0]
+    query, columns = connection.execute.call_args_list[0].args
+    record = tuple(column[0] for column in columns)
     assert "price_meaning" in query
     assert record[0] == 123
     assert record[6:9] == (3200, "final", "source_contract")
