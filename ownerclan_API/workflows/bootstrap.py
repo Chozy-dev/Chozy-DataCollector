@@ -9,7 +9,8 @@ from product_data_collector.persistence.postgres_storage import save_products_wi
 from .history_sync import collect_history, clock, failure_reason
 
 
-def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=False, mode="bootstrap"):
+def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=False, mode="bootstrap",
+              stop=lambda: False, progress=None):
     """allItems is a live traversal, not a provider-certified atomic snapshot.
 
     Conservative run-start observation protects newer detail writes. Capture
@@ -36,12 +37,20 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
         checkpoint()
         pages = 0
         seen = set(state.get("seenCursors", []))
+        def capture(**kwargs):
+            return collect_history(project_root, config, client=client, dry_run=dry_run, stop=stop, **kwargs)
         try:
+            if progress:
+                progress("catalogue", state["processedCount"], None)
             # Independent daily checkpoint can continue even while snapshot is paused.
-            history = collect_history(project_root, config, client=client, dry_run=dry_run)
+            history = capture()
+            if stop():
+                return collection_outcome(pause_reason="shutdown")
             if history["status"] != "completed":
                 raise RuntimeError("Initial history capture incomplete")
             while not state["snapshotComplete"]:
+                if stop():
+                    return collection_outcome(pause_reason="shutdown")
                 if len(seen) >= 100000:
                     raise ValueError("Catalogue pagination safety ceiling reached")
                 try:
@@ -68,7 +77,11 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
                 state["seenCursors"] = sorted(seen)
                 pages += 1
                 checkpoint()
-                history = collect_history(project_root, config, client=client, dry_run=dry_run)
+                if progress:
+                    progress("catalogue", state["processedCount"], None)
+                history = capture()
+                if stop():
+                    return collection_outcome(pause_reason="shutdown")
                 if history["status"] != "completed":
                     raise RuntimeError("History capture incomplete during catalogue scan")
                 if cursor and page_limit and pages >= page_limit:
@@ -79,8 +92,9 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
             # If the scan has lasted longer than provider retention, do not claim
             # a full replay. Daily captures remain durable; explicit backfill gap
             # evidence is required rather than fabricating completeness.
-            result = collect_history(project_root, config, client=client, mode="bootstrap-catchup",
-                date_from=state["startedAt"], date_to=state["reconcileTo"], dry_run=dry_run)
+            result = capture(mode="bootstrap-catchup", date_from=state["startedAt"], date_to=state["reconcileTo"])
+            if stop():
+                return collection_outcome(pause_reason="shutdown")
             state["completed"] = result["eventCollectionComplete"]
             state["currentStateFreshness"] = "refresh_queue_pending"
             checkpoint()

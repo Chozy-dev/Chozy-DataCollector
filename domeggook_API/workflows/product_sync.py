@@ -40,12 +40,21 @@ def job_lock(connection, path, job):
             connection.commit()
 
 
-def detail_rows(client, ids):
+class IncompleteDetails(ValueError):
+    """A supplier page cannot advance until every requested detail is present."""
+
+
+def detail_rows(client, ids, *, retry_missing=False):
     observed = clock()  # conservative request start protects against in-flight older replies
     products, failures = parse_detail_products(client.get_item_view(ids), observed)
     rows = [snapshot_row("domeggook", observed, p) for p in products]
+    returned = {row["external_product_id"] for row in rows}
+    missing = [key for key in ids if key not in returned]
+    if retry_missing and missing and len(returned) == len(rows) and returned.issubset(ids):
+        rows.extend(detail_rows(client, missing))
+        failures = []
     if failures or len(rows) != len(ids) or {r["external_product_id"] for r in rows} != set(ids):
-        raise ValueError("Missing or mismatched product details")
+        raise IncompleteDetails("Missing or mismatched product details")
     # An error envelope or partial empty detail must never complete a page.
     if any(not r["product_name"] or r["prices_payload"].get("supplyCurrentSupplyPrice") in (None, "") for r in rows):
         raise ValueError("Incomplete product detail")
@@ -71,7 +80,7 @@ def _failure(state, exc, path):
 
 
 def catalogue(connection, client, detail_client, state_path, *, mode="bootstrap",
-              page_size=100, page_limit=None):
+              page_size=100, page_limit=None, stop=lambda: False, progress=None, retry_missing=False):
     """Page through the Private catalogue and commit detail before saving its cursor."""
     if mode not in {"bootstrap", "discovery", "recovery"}:
         raise ValueError("Invalid catalogue mode")
@@ -93,8 +102,11 @@ def catalogue(connection, client, detail_client, state_path, *, mode="bootstrap"
         save_state(state_path, state)
         pages = 0
         try:
-            while True:
-                rows, after = parse_search_page(client.search(after=state["after"], size=page_size))
+            if progress:
+                progress("catalogue", state["processedCount"], state.get("totalCount"))
+            while not stop():
+                payload = client.search(after=state["after"], size=page_size)
+                rows, after = parse_search_page(payload)
                 ids = [row["no"] for row in rows]
                 order = [int(key) for key in ids]
                 if (len(ids) > page_size or
@@ -103,20 +115,25 @@ def catalogue(connection, client, detail_client, state_path, *, mode="bootstrap"
                         (after is not None and after == state["after"])):
                     raise ValueError("Private catalogue returned a repeated or out-of-order page")
                 if ids:
-                    pg._save_product_batch(connection, detail_rows(detail_client, ids))
+                    pg._save_product_batch(connection, detail_rows(detail_client, ids, retry_missing=retry_missing))
                 connection.commit()
                 next_state = dict(state, after=after, lastProductId=order[-1] if order else state["lastProductId"],
                                   pageCount=state["pageCount"] + 1,
                                   processedCount=state["processedCount"] + len(ids), completed=after is None)
+                if state["after"] is None and type(payload["data"].get("totalCount")) is int:
+                    next_state["totalCount"] = payload["data"]["totalCount"]
                 if after is None:
                     next_state["completedAt"] = clock()
                 save_state(state_path, next_state)
                 state = next_state
                 pages += 1
+                if progress:
+                    progress("catalogue", state["processedCount"], state.get("totalCount"))
                 if after is None:
                     return _catalogue_complete(state)
                 if page_limit and pages >= page_limit:
                     return {"status": "paused", "reason": "page_limit", "failureCount": 0}
+            return {"status": "paused", "reason": "shutdown", "failureCount": 0}
         except Exception as exc:
             connection.rollback()
             return _failure(state, exc, state_path)
@@ -134,7 +151,8 @@ def _provider_time(value, provider_timezone):
 
 
 def incremental(connection, private_client, detail_client, state_path, *, start=None,
-                end=None, overlap_seconds=60, page_size=100, page_limit=None, provider_timezone=None):
+                end=None, overlap_seconds=60, page_size=100, page_limit=None, provider_timezone=None,
+                stop=lambda: False, progress=None, retry_missing=False):
     """Pinned inclusive range + opaque search_after; commit details/signals before checkpoint.
 
     First start must be explicit (use bootstrap.startedAt, even during bootstrap).
@@ -170,9 +188,12 @@ def incremental(connection, private_client, detail_client, state_path, *, start=
         save_state(state_path, state)
         pages = 0
         try:
-            while True:
-                rows, after = parse_search_page(private_client.search(pending["from"], pending["to"],
-                    after=pending["after"], size=page_size))
+            if progress:
+                progress("sync", pending["processedCount"], pending.get("totalCount"))
+            while not stop():
+                payload = private_client.search(pending["from"], pending["to"],
+                    after=pending["after"], size=page_size)
+                rows, after = parse_search_page(payload)
                 if len(rows) > page_size:
                     raise ValueError("Private search exceeded requested page size")
                 token = json.dumps(after, sort_keys=True)
@@ -184,33 +205,41 @@ def incremental(connection, private_client, detail_client, state_path, *, start=
                 # Fetch ALL details before this page writes; batch at official max 100.
                 details = []
                 for offset in range(0, len(ids), 100):
-                    details.extend(detail_rows(detail_client, ids[offset:offset + 100]))
+                    details.extend(detail_rows(detail_client, ids[offset:offset + 100], retry_missing=retry_missing))
                 if details:
                     pg._save_product_batch(connection, details)
                     insert_events(connection, [sync_signal(r, pending["observedAt"]).record() for r in rows],
                                   request_refresh=False)
                 connection.commit()
                 next_state = deepcopy(state)
+                total = pending.get("totalCount")
+                if pending["after"] is None and type(payload["data"].get("totalCount")) is int:
+                    total = payload["data"]["totalCount"]
+                processed = pending["processedCount"] + len(rows)
                 if after is None:
                     next_state.update(watermark=pending["watermark"], lastRange={
                         "from": pending["from"], "to": pending["to"],
                         "completedAt": clock(), "pageCount": pending["pageCount"] + 1,
-                        "processedCount": pending["processedCount"] + len(rows),
+                        "processedCount": processed,
                         "status": "documented_api_traversed", "continuousCoverageVerified": False})
                     next_state.pop("pending")
                 else:
                     next_state["pending"]["after"] = after
                     next_state["pending"]["seen"].append(token)
                     next_state["pending"]["pageCount"] += 1
-                    next_state["pending"]["processedCount"] += len(rows)
+                    next_state["pending"]["processedCount"] = processed
+                    next_state["pending"]["totalCount"] = total
                 save_state(state_path, next_state)
                 state = next_state
                 pages += 1
+                if progress:
+                    progress("sync", processed, total)
                 if after is None:
                     return {"status": "completed", "failureCount": 0, "continuousCoverageVerified": False}
                 pending = state["pending"]
                 if page_limit and pages >= page_limit:
                     return {"status": "paused", "reason": "page_limit", "failureCount": 0}
+            return {"status": "paused", "reason": "shutdown", "failureCount": 0}
         except Exception as exc:
             connection.rollback()
             return _failure(state, exc, state_path)

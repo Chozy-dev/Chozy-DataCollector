@@ -344,7 +344,8 @@ def publish(conn, run):
     conn.execute('UPDATE supply_home_batches SET completed_at=clock_timestamp(),item_count=(SELECT count(*) FROM supply_home_items WHERE batch_id=%s) WHERE batch_id=%s', (run['run_id'], run['run_id']))
 
 
-def _run_scoring(conn, *, run_id, mode, platform, as_of, chunk_size=500, max_chunks=None, stop_requested=lambda: False):
+def _run_scoring(conn, *, run_id, mode, platform, as_of, chunk_size=500, max_chunks=None,
+                 stop_requested=lambda: False, progress=None):
     """Resume by run_id; chunk results and checkpoint commit together.
 
     Use current UTC time for new runs. max_chunks supports controlled shutdown.
@@ -369,6 +370,13 @@ def _run_scoring(conn, *, run_id, mode, platform, as_of, chunk_size=500, max_chu
         conn.commit()
         if run['status']=='completed':
             return run
+        processed = run['processed']
+        target = None
+        if progress:
+            if mode == 'initial':
+                target = conn.execute('SELECT count(*) AS count FROM products WHERE platform=%s AND id<=%s',
+                                      (platform,run['high_id'])).fetchone()['count']
+            progress('scoring',processed,target)
         chunks = 0
         while (max_chunks is None or chunks < max_chunks) and not stop_requested():
             due = conn.execute('SELECT product_id FROM product_supply_scores WHERE platform=%s AND next_due<=%s ORDER BY next_due,product_id LIMIT %s',
@@ -402,9 +410,13 @@ def _run_scoring(conn, *, run_id, mode, platform, as_of, chunk_size=500, max_chu
                     JOIN products p ON p.id=q.product_id WHERE q.platform=%s AND (%s OR q.product_id<=%s)
                     ORDER BY q.product_id LIMIT %s""", (platform,mode=='incremental',run['high_id'],chunk_size)).fetchall()
             if not rows:
+                if progress:
+                    progress('publication',0,None)
                 publish(conn, run)
                 conn.execute("UPDATE scoring_runs SET status='completed',completed_at=clock_timestamp(),last_error=NULL,last_error_code=NULL,failed_product_id=NULL WHERE run_id=%s", (run_id,))
                 conn.commit()
+                if progress:
+                    progress('publication',1,1)
                 return conn.execute('SELECT * FROM scoring_runs WHERE run_id=%s',(run_id,)).fetchone()
             prepared = prepare_chunk(conn, rows, as_of)
             pending = []
@@ -416,6 +428,9 @@ def _run_scoring(conn, *, run_id, mode, platform, as_of, chunk_size=500, max_chu
             run['after_id'] = rows[-1]['id']
             conn.execute("UPDATE scoring_runs SET after_id=%s,processed=processed+%s,status='running',last_error=NULL WHERE run_id=%s", (run['after_id'],len(rows),run_id))
             conn.commit()
+            processed += len(rows)
+            if progress:
+                progress('scoring',processed,target)
             chunks += 1
         return conn.execute('SELECT * FROM scoring_runs WHERE run_id=%s',(run_id,)).fetchone()
     except Exception as exc:

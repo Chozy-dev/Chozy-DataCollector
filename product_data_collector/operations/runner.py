@@ -57,6 +57,10 @@ class Runner:
                     return 'failed'
                 if job['attempts'] and job['status']!='running' and datetime.now(timezone.utc)<job['updated_at']+timedelta(seconds=self.retry_seconds): return 'paused'
                 conn.execute("UPDATE ops_jobs SET status='running',attempts=attempts+1,started_at=COALESCE(started_at,clock_timestamp()),updated_at=clock_timestamp(),error=NULL WHERE job_id=%s",(job_id,))
+                if scope.get('nightly'):
+                    for name in ('nextRetryAt','reason'):
+                        job['metrics'].pop(name,None)
+                    conn.execute('UPDATE ops_jobs SET metrics=%s WHERE job_id=%s',(Jsonb(job['metrics']),job_id))
                 conn.commit()
                 for index,handler in enumerate(self.handlers[task]):
                     if index<job['step']: continue

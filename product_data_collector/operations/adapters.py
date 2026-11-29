@@ -8,7 +8,7 @@ from .budget import BudgetSession, shared_budget_required
 from .fence import scoring_boundary,certify_collection,source_collection_boundary
 
 
-def handlers(config,connect,stop=lambda:False):
+def handlers(config,connect,stop=lambda:False,observer=None):
     root=Path(__file__).resolve().parents[2]
     settings=config['sources']
 
@@ -17,12 +17,13 @@ def handlers(config,connect,stop=lambda:False):
     def wrap(client,source,attr='_session',api='default',routes=None,parents=None):
         spec=settings[source]
         setattr(client,attr,BudgetSession(getattr(client,attr),connect,spec['account'],api,
-            shared_required=shared_required,routes=routes,parents=parents))
+            shared_required=shared_required,routes=routes,parents=parents,observer=observer))
         return client
 
     def collect(source,mode='daily'):
         def perform(conn,job):
             spec=settings[source]
+            options = {'stop':stop,'progress':observer.progress} if observer else {}
             if source=='domeggook':
                 from domeggook_API.api.client import PrivateDetailClient
                 from domeggook_API.workflows.product_sync import incremental, catalogue
@@ -34,11 +35,14 @@ def handlers(config,connect,stop=lambda:False):
                 state.mkdir(parents=True, exist_ok=True)
                 key = private_api_key()
                 limiter = RateLimiter(spec['private_rpm'])
-                private = wrap(PrivateSyncClient(key, rate_limiter=limiter, request_budget=None),
+                retry_options = {'max_retries':0} if observer else {}
+                if observer:
+                    options['retry_missing'] = True
+                private = wrap(PrivateSyncClient(key, rate_limiter=limiter, request_budget=None, **retry_options),
                                source, 'session', 'private')
-                details = wrap(PrivateDetailClient(key, limiter), source, api='private')
+                details = wrap(PrivateDetailClient(key, limiter, **retry_options), source, api='private')
                 if mode != 'daily':
-                    return catalogue(conn, private, details, state / (mode + '.json'), mode=mode)
+                    return catalogue(conn, private, details, state / (mode + '.json'), mode=mode, **options)
                 sync_path = state / 'sync.json'
                 first_range = {}
                 if not sync_path.exists():
@@ -47,12 +51,15 @@ def handlers(config,connect,stop=lambda:False):
                     first_range['start'] = private_start or spec.get('initial_start')
                 return incremental(conn, private, details, sync_path,
                                    provider_timezone=spec['provider_timezone'],
-                                   **first_range)
+                                   **first_range, **options)
             from ownerclan_API.config import load_config
             from ownerclan_API.api.factory import make_client
             from ownerclan_API.workflows.history_sync import collect_history,refresh_details
             from ownerclan_API.workflows.bootstrap import bootstrap
             cfg=load_config(Path(spec['config']),root)
+            if observer:
+                from dataclasses import replace
+                cfg=replace(cfg,request=replace(cfg.request,interval_seconds=0,max_retries=0))
             if mode!='daily':
                 from product_data_collector.persistence import postgres_storage as pg
                 legacy=pg.load_postgres_config(root)
@@ -62,11 +69,22 @@ def handlers(config,connect,stop=lambda:False):
             # Authentication HTTP uses the same account contract.
             if hasattr(client._jwt_provider,'_session'):
                 client._jwt_provider._session=BudgetSession(client._jwt_provider._session,connect,
-                    spec['account'],'auth',shared_required=shared_required)
-            result=(collect_history(root,cfg,client=client,connection=conn) if mode=='daily' else
-                    bootstrap(root,cfg,client=client,mode=mode))
-            if result.get('status')!='completed': return result
-            return refresh_details(root,cfg,client=client,connection=conn)
+                    spec['account'],'auth',shared_required=shared_required,observer=observer)
+            if not observer or not job['metrics'].get('nightly_history_done'):
+                if observer:
+                    observer.enter('history' if mode=='daily' else 'catalogue')
+                result=(collect_history(root,cfg,client=client,connection=conn,**options) if mode=='daily' else
+                        bootstrap(root,cfg,client=client,mode=mode,**options))
+                if result.get('status')!='completed': return result
+                if observer:
+                    job['metrics']['nightly_history_done']=True
+                    conn.execute('UPDATE ops_jobs SET metrics=%s WHERE job_id=%s',
+                                 (Jsonb(job['metrics']),job['job_id']))
+                    conn.commit()
+            if observer:
+                observer.enter('details')
+                options.update(defer_transient=True,progress=observer.detail_progress())
+            return refresh_details(root,cfg,client=client,connection=conn,**options)
         def execute(conn,job):
             if mode!='daily': return perform(conn,job)
             with source_collection_boundary(conn,source):
@@ -91,8 +109,12 @@ def handlers(config,connect,stop=lambda:False):
                     conn.execute('UPDATE ops_jobs SET metrics=%s WHERE job_id=%s',(Jsonb(job['metrics']),job['job_id']))
                     conn.commit()
                 conn.commit()
+                options={}
+                if observer:
+                    observer.enter('scoring')
+                    options['progress']=observer.progress
                 result=run_scoring(conn,run_id=rid,platform=source,mode=job['scope'].get('scoring_mode','incremental'),
-                    as_of=job['metrics']['as_of'],chunk_size=config.get('chunk_size',500),stop_requested=stop)
+                    as_of=job['metrics']['as_of'],chunk_size=config.get('chunk_size',500),stop_requested=stop,**options)
                 return {'status':('paused' if result['status']=='running' else result['status']),'scored':result['processed']}
         return execute
 

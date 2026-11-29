@@ -23,7 +23,7 @@ def _request_refresh(connection, platform, external_id, observed_at, scope):
     )
 
 
-def claim_refreshes(connection, platform, *, limit=100, lease_seconds=300):
+def claim_refreshes(connection, platform, *, limit=100, lease_seconds=300, max_failures=None):
     """Commit a bounded lease. Crash/expired lease is claimable again with a new token."""
     if not 1 <= limit <= 1000 or lease_seconds <= 0:
         raise ValueError("Invalid claim limit/lease")
@@ -31,7 +31,9 @@ def claim_refreshes(connection, platform, *, limit=100, lease_seconds=300):
         rows = connection.execute(
             "SELECT * FROM product_discovery_targets WHERE platform=%s AND requested_version>completed_version "
             "AND (next_retry_at IS NULL OR next_retry_at<=now()) AND (lease_until IS NULL OR lease_until<=now()) "
-            "ORDER BY next_retry_at NULLS FIRST, id LIMIT %s FOR UPDATE SKIP LOCKED", (platform, limit),
+            "AND (%s::integer IS NULL OR failure_count<%s::integer) "
+            "ORDER BY next_retry_at NULLS FIRST, id LIMIT %s FOR UPDATE SKIP LOCKED",
+            (platform, max_failures, max_failures, limit),
         ).fetchall()
         claims = []
         for row in rows:
