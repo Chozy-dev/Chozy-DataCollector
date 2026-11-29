@@ -12,11 +12,12 @@ class BudgetStopped(RuntimeError):
 
 class BudgetSession:
     def __init__(self, session, connect, account, api, *, shared_required=True, routes=None,
-                 parents=None):
+                 parents=None, observer=None):
         self.session, self.connect = session, connect
         self.account, self.api = account, api
         self.shared_required, self.routes = shared_required, routes or {}
         self.parents = parents or {}
+        self.observer = observer
         if isinstance(session, SupplierSession):
             session.managed_by_operations = True
 
@@ -24,6 +25,8 @@ class BudgetSession:
         parent = self.parents.get(api)
         # Bounded pacing retries; failures and process death never refund usage.
         for attempt in range(61):
+            if self.observer:
+                self.observer.check_stop()
             with self.connect() as conn:
                 configured = True
                 if parent is not None:
@@ -71,10 +74,26 @@ class BudgetSession:
 
     def request(self, method, url, **kwargs):
         api = next((value for path, value in self.routes.items() if path in url), self.api)
-        self.reserve(api)
-        kwargs['allow_redirects'] = False
-        response = self.session.request(method, url, **kwargs)
-        self.check_response(api, url, response)
+        try:
+            if self.observer:
+                self.observer.wait_for_slot(kwargs.get("params") or kwargs.get("json"))
+            self.reserve(api)
+            if self.observer:
+                self.observer.before_request()
+            kwargs['allow_redirects'] = False
+            try:
+                response = self.session.request(method, url, **kwargs)
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                if self.observer:
+                    self.observer.http(transient=True, error=type(exc).__name__)
+                raise
+            if self.observer:
+                self.observer.http(status=response.status_code, retry_after=response.headers.get('Retry-After'))
+            self.check_response(api, url, response)
+        except BudgetStopped as exc:
+            if self.observer:
+                self.observer.budget_stopped(str(exc))
+            raise
         return response
 
     def get(self,url,**kwargs): return self.request('GET',url,**kwargs)
@@ -85,6 +104,7 @@ def provider_body_restricted(url, response):
     host = urlsplit(url).hostname
     if response.status_code != 200 or host not in {
         'api-gateway.coupang.com', 'api.ownerclan.com', 'api-sandbox.ownerclan.com',
+        'product.domeggook.com', 'www.domeggook.com', 'domeggook.com',
     }:
         return False
     try:
@@ -95,6 +115,18 @@ def provider_body_restricted(url, response):
         return False
     if host == 'api-gateway.coupang.com':
         return str(body.get('rCode')) in {'403', '429'}
+    if host in {'product.domeggook.com','www.domeggook.com','domeggook.com'}:
+        route = supplier_route(url)
+        root = body.get('domeggook', body)
+        if route != ('DOMEGGOOK','private') or not isinstance(root,dict):
+            return False
+        error = root.get('error') or (root if root.get('result') is False else None)
+        if not isinstance(error,dict):
+            return False
+        text = ' '.join(str(error.get(key,'')).lower() for key in ('code','message','msg'))
+        return str(error.get('code')) == '429' or any(
+            marker in text for marker in ('too many requests','rate limit','호출 제한','호출 한도','과도한 호출')
+        )
     errors = body.get('errors')
     return bool(errors) and any(
         marker in str(errors).lower() for marker in ('too many requests', 'rate limit', 'quota')

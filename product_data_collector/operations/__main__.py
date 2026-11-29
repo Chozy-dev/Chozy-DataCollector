@@ -77,7 +77,8 @@ def main(argv=None):
     while not stop.is_set():
         # Resume persisted scope first, including jobs older than catch-up horizon.
         with connect() as conn:
-            pending=conn.execute("SELECT * FROM ops_jobs WHERE status<>'completed' AND superseded_by IS NULL ORDER BY scheduled_at,job_id LIMIT 100").fetchall()
+            pending=conn.execute("""SELECT * FROM ops_jobs WHERE status<>'completed' AND superseded_by IS NULL
+                AND scope->>'nightly' IS DISTINCT FROM 'true' ORDER BY scheduled_at,job_id LIMIT 100""").fetchall()
         for job in pending:
             if stop.is_set(): break
             try: runner.run(job['task'],job['scheduled_at'],job['scope'],job['job_id'])

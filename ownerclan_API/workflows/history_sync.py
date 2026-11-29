@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import math
 import time
+import requests
 
 from product_data_collector.common.collection_state import next_page_cursor, collection_outcome, validate_limits
 from product_data_collector.domain.product_events import ownerclan_event, epoch, utc
@@ -17,6 +18,7 @@ from ..services.normalization import extract_connection_items, normalize_item
 from ..persistence.storage import load_state, save_state, CheckpointLock
 
 DAY = 86400000
+MAX_DEFERRED_DETAIL_FAILURES = 3
 LOGGER = logging.getLogger(__name__)
 
 
@@ -51,7 +53,8 @@ def storage_connection(project_root):
 
 
 def collect_history(project_root, config, *, client=None, connection=None, mode="daily",
-                    date_from=None, date_to=None, page_limit=None, item_limit=None, dry_run=False):
+                    date_from=None, date_to=None, page_limit=None, item_limit=None, dry_run=False,
+                    stop=lambda: False, progress=None):
     """Checkpoint only confirmed pages; fixed end survives pauses and ambiguous commits.
 
     Windows overlap 1ms on BOTH sides. Provider boundary inclusivity/order isn't
@@ -68,12 +71,12 @@ def collect_history(project_root, config, *, client=None, connection=None, mode=
         if connection is None and not dry_run:
             with storage_connection(project_root) as conn:
                 return _collect(config, client or make_client(project_root, config), conn, path,
-                                mode, date_from, date_to, page_limit, item_limit, dry_run)
+                                mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress)
         return _collect(config, client or make_client(project_root, config), connection, path,
-                        mode, date_from, date_to, page_limit, item_limit, dry_run)
+                        mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress)
 
 
-def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, item_limit, dry_run):
+def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress):
     state = load_state(path)
     end = millis(date_to or clock())
     overlap = max(config.incremental.overlap_minutes * 60000, 1)
@@ -98,7 +101,12 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
             save_state(path, state)
     checkpoint()
     try:
+        if progress:
+            progress("history", pending["processedCount"], None)
         while pending["windowFrom"] < pending["to"]:
+            if stop():
+                pause = "shutdown"
+                break
             if len(seen) >= 100000:
                 raise ValueError("History pagination safety ceiling reached")
             lo = pending["windowFrom"]
@@ -163,6 +171,8 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
                 seen.clear()
             pending["seenCursors"] = sorted(seen)
             checkpoint()
+            if progress:
+                progress("history", pending["processedCount"], None)
             if pending["windowFrom"] >= pending["to"]:
                 break
             if (page_limit and pages >= page_limit) or (item_limit and count >= item_limit):
@@ -190,7 +200,8 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
             "detailRefreshComplete": False, "gapCount": len(state.get("gaps", []))}
 
 
-def refresh_details(project_root, config, *, client=None, connection=None, limit=None):
+def refresh_details(project_root, config, *, client=None, connection=None, limit=None,
+                    stop=lambda: False, progress=None, defer_transient=False):
     """Fetch up to 100 claimed keys, then commit each product independently.
 
     Response order is irrelevant. Only missing keys get one bounded supplemental
@@ -199,7 +210,8 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
     validate_limits(limit=limit)
     if connection is None:
         with storage_connection(project_root) as conn:
-            return refresh_details(project_root, config, client=client, connection=conn, limit=limit)
+            return refresh_details(project_root, config, client=client, connection=conn, limit=limit,
+                                   stop=stop, progress=progress, defer_transient=defer_transient)
     client = client or make_client(project_root, config)
     if limit is None:
         limit = connection.execute("SELECT count(*) AS count FROM product_discovery_targets "
@@ -207,7 +219,8 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
     success = failed = claimed = 0
     minimal = False
     halted = False
-    while claimed < limit and not halted:
+    consecutive_timeouts = 0
+    while claimed < limit and not halted and not stop():
         batch_size = min(MAX_ITEMS_BY_KEYS, limit - claimed)
         # One full request, one field fallback, one missing-key request. Include
         # auth retry and shared-budget pacing in each bounded request budget.
@@ -219,7 +232,9 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
             + (request.interval_seconds + 61) * attempts) + request.timeout_seconds
         lease_seconds = max(300, math.ceil(3 * request_seconds + batch_size + 60))
         # Never pre-claim a later batch while the current HTTP/storage work waits.
-        claims = claim_refreshes(connection, "ownerclan", limit=batch_size, lease_seconds=lease_seconds)
+        claim_options = {"max_failures": MAX_DEFERRED_DETAIL_FAILURES} if defer_transient else {}
+        claims = claim_refreshes(connection, "ownerclan", limit=batch_size, lease_seconds=lease_seconds,
+                                 **claim_options)
         if not claims:
             break
         claimed += len(claims)
@@ -236,13 +251,16 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
                 observed = clock()  # Preserve the response time across per-item commits.
                 items = _batch_details(data, pending)
             except Exception as exc:
+                deferred = defer_transient and _transient_detail(exc)
                 for claim in pending.values():
-                    if _fail_detail(connection, claim, exc):
+                    if _fail_detail(connection, claim, exc, defer_transient=deferred):
                         success += 1
                     else:
                         failed += 1
-                halted = True
+                consecutive_timeouts += int(deferred)
+                halted = not deferred or consecutive_timeouts >= 2
                 break
+            consecutive_timeouts = 0
             for key, item in items.items():
                 claim = pending.pop(key)
                 try:
@@ -255,6 +273,13 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
                         failed += 1
             if not pending:
                 break
+            if defer_transient:
+                for claim in pending.values():
+                    if _fail_detail(connection, claim, ValueError("Missing detail"), defer_transient=True):
+                        success += 1
+                    else:
+                        failed += 1
+                break
             if attempt == 0:
                 time.sleep(1)  # Existing client/transport still reserves every HTTP attempt.
             else:
@@ -263,11 +288,27 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
                         success += 1
                     else:
                         failed += 1
+        if progress:
+            progress("details", success, limit)
     outstanding = connection.execute("SELECT count(*) AS count FROM product_discovery_targets "
         "WHERE platform='ownerclan' AND requested_version>completed_version").fetchone()["count"]
-    return {**collection_outcome(failed=bool(failed), pause_reason="refresh_pending" if outstanding else None),
+    result = {**collection_outcome(failed=bool(failed), pause_reason="refresh_pending" if outstanding else None),
             "successCount": success, "failureCount": failed, "pendingCount": outstanding,
             "detailRefreshComplete": outstanding == 0}
+    if defer_transient and outstanding and not stop() and (not halted or consecutive_timeouts):
+        eligible = """failure_count<%s AND COALESCE(last_error,'') NOT LIKE 'permanent:%%'"""
+        due = connection.execute(f"""SELECT min(GREATEST(COALESCE(next_retry_at,now()),
+            COALESCE(lease_until,now()))) FILTER (WHERE {eligible}) AS next_retry,
+            count(*) FILTER (WHERE failure_count>=%s) AS exhausted
+            FROM product_discovery_targets WHERE platform='ownerclan' AND requested_version>completed_version""",
+            (MAX_DEFERRED_DETAIL_FAILURES, MAX_DEFERRED_DETAIL_FAILURES)).fetchone()
+        result["exhaustedCount"] = due["exhausted"]
+        if due["next_retry"] is None:
+            result.update(status="failed", reason="detail_retries_exhausted" if due["exhausted"] else "detail_blocked")
+        else:
+            result.update(status="paused", reason="transient_detail" if consecutive_timeouts >= 2 else "refresh_pending",
+                          nextRetryAt=due["next_retry"].isoformat())
+    return result
 
 
 def _batch_details(data, requested):
@@ -287,14 +328,21 @@ def _batch_details(data, requested):
     return items
 
 
-def _fail_detail(connection, claim, exc):
+def _transient_detail(exc):
+    return (isinstance(exc.__cause__, (requests.Timeout, requests.ConnectionError))
+            or isinstance(exc, OwnerclanHttpError) and exc.status_code in {408, 500, 502, 503, 504})
+
+
+def _fail_detail(connection, claim, exc, *, defer_transient=False):
     """Record only this lease's failure; reconcile an already committed result."""
     permanent = (isinstance(exc, OwnerclanHttpError) and 400 <= exc.status_code < 500
                  and exc.status_code not in {408, 429}) or (
         isinstance(exc, OwnerclanGraphQLError) and (exc.looks_like_unknown_field()
             or any(term in str(exc).lower() for term in ("unauthorized", "forbidden", "validation"))))
+    failures = claim["failure_count"]
+    delay = 60 if defer_transient else min(3600, 60 * 2 ** min(failures, 6))
     retry_at = (datetime(9999, 1, 1, tzinfo=timezone.utc) if permanent else
-                utc(clock()) + timedelta(seconds=min(3600, 60 * 2 ** min(claim["failure_count"], 6))))
+                utc(clock()) + timedelta(seconds=delay))
     try:
         fail_refresh(connection, claim, error=("permanent:" if permanent else "retryable:") + failure_reason(exc),
                      next_retry_at=retry_at)
