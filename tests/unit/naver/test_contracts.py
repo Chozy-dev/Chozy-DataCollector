@@ -111,6 +111,6 @@ def test_config_and_offline_cli(monkeypatch):
     assert len(config.themes)==3
     monkeypatch.setattr('psycopg.connect',Mock(side_effect=AssertionError('DB forbidden')))
     monkeypatch.setattr('requests.Session.request',Mock(side_effect=AssertionError('HTTP forbidden')))
-    assert main(['--config','naver_API/season.example.yaml','--dsn-env','MISSING'])==0
+    assert main(['--config','naver_API/season.example.yaml','--dsn-env','MISSING','--date',DAY.isoformat()])==0
     with pytest.raises(KeyError): load_config('naver_API/season.example.yaml',date(2027,1,1))
     with pytest.raises(ValueError): SeasonConfig(CONFIG.themes[:2],1,1,1,1,1)

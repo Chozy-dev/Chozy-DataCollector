@@ -20,7 +20,7 @@
 
 ## 운영 전환 준비와 적용 순서
 
-현재 상태·미적용 migration·최신 복구점은 [CONTEXT](CONTEXT.md)와 [검증](VALIDATION.md#최신-운영-migration-사전-점검)에 있다. 사본 migration/전체 백필·fixture E2E는 통과했고 운영 적용은 별도다.
+현재 상태·미적용 migration·최신 복구점은 [CONTEXT](CONTEXT.md)와 [검증](validation/DATABASE_AND_SCORING.md#최신-운영-migration-사전-점검)에 있다. 사본 migration/전체 백필·fixture E2E는 통과했고 운영 적용은 별도다.
 
 1. **대상/복구점:** 명시적 DSN·DB버전·schema/search_path·ledger·필수 컬럼/인덱스를 대조한다. stage1 ledger 부재만으로 재적용하지 않는다. DB와 공급처 data/state/log/config의 일관된 백업을 확보하고 새 격리 DB 복원 가능성을 확인한다.
 2. **적용 전 검토/최종 승인:** 기존 사본 근거를 재사용하되 적용 시점 변경분을 확인한다. Collector/Spring role/ACL·최소 권한, 같은 계정/소싱처 writer 정지·배출, 장기 트랜잭션·DDL잠금, DB/인덱스/WAL/temp/백업 공간, 위험·복구 절차·전환 창을 보고한 뒤 최종 승인을 받는다. 논리 복원은 권한/PITR·운영 lock·1,500만 용량 검증을 대체하지 않는다. 승인 전 운영 migration은 실행하지 않는다.
@@ -63,7 +63,7 @@ operations profile은 app과 독립적이고 기본plan·restart/scheduler/DB자
 
 ### 권한 분리 사본 검증과 배포
 
-역할/허용 범위는 [DATABASE](DATABASE.md#실행-계정과-권한-분리), 최신 사본 검증은 [VALIDATION](VALIDATION.md#db-권한-분리-검증)을 따른다. 새 도구의 기본값은 무접속 plan이다.
+역할/허용 범위는 [DATABASE](DATABASE.md#실행-계정과-권한-분리), 최신 사본 검증은 [VALIDATION](validation/DATABASE_AND_SCORING.md#db-권한-분리-검증)을 따른다. 새 도구의 기본값은 무접속 plan이다.
 
 ```powershell
 python -m scripts.rehearse_access

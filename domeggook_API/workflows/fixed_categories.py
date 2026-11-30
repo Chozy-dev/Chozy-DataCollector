@@ -6,24 +6,21 @@ import random
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
-from product_data_collector.persistence.postgres_storage import require_database_enabled, save_discovered_product_ids_if_enabled, save_search_ranks_if_enabled
-
-from ..api.client import DomeggookApiError, DomeggookClient, ListRequest, create_domeggook_client
+from ..api.client import DomeggookClient, create_domeggook_client
 from ..config import DomeggookConfig, find_project_root, load_api_keys, load_config
-from ..persistence.storage import FileLock, atomic_write_json, clear_state, load_state, save_state
+from ..persistence.storage import FileLock, atomic_write_json, load_state
 from ..services.categories import Category, load_or_refresh_categories
 from ..services.logging_config import configure_logging
-from ..services.parsing import parse_list_header, parse_list_items, parse_product_id
 from ..services.time_utils import now_iso
 from .collect_product_details import collect_details
+from .fixed_category_discovery import discover_fixed_category_product_ids
+from .fixed_category_state import detail_state_filename
 from .run_budget import RunBudget
 
 
 LOGGER = logging.getLogger("domeggook_API.workflows.fixed_categories")
 DEFAULT_CATEGORY_FILE = "fixed-leaf-categories-50.json"
-RANKED_SORTS = {"ha", "rd"}
 
 
 def save_fixed_leaf_categories(
@@ -91,7 +88,7 @@ def collect_fixed_category_products(
     data_dir = project_root / "domeggook_API" / "data"
 
     with FileLock(data_dir / "logs" / "fixed-category-collector.lock"):
-        discovery = _discover_fixed_category_product_ids(
+        discovery = discover_fixed_category_product_ids(
             project_root,
             config,
             categories=selected_categories,
@@ -119,249 +116,13 @@ def collect_fixed_category_products(
             config,
             product_ids=product_ids,
             product_limit=product_limit,
-            state_filename=_detail_state_filename(sort_code, per_category_product_limit),
+            state_filename=detail_state_filename(sort_code, per_category_product_limit),
             deadline_monotonic=deadline_monotonic,
             run_budget=run_budget,
             dry_run=dry_run,
             client=client,
         )
     return {"discovery": discovery, "details": details}
-
-
-def _discover_fixed_category_product_ids(
-    project_root: Path,
-    config: DomeggookConfig,
-    *,
-    categories: list[Category],
-    markets: tuple[str, ...],
-    sort_code: str,
-    per_category_product_limit: int | None,
-    page_limit: int | None,
-    deadline_monotonic: float | None,
-    run_budget: RunBudget,
-    dry_run: bool,
-    client: DomeggookClient,
-) -> dict[str, Any]:
-    data_dir = project_root / "domeggook_API" / "data"
-    state_path = data_dir / "state" / _discovery_state_filename(sort_code, per_category_product_limit)
-    state = load_state(state_path)
-    collected_at = str(state.get("runCollectedAt") or now_iso(config.timezone))
-    positions = [(category, market) for category in categories for market in markets]
-    start_index = _start_index(positions, state)
-
-    discovered = 0
-    inserted_target_count = 0
-    page_count = 0
-    failures = 0
-    stopped_on_runtime_limit = False
-    stopped_on_daily_request_limit = False
-    stopped_on_page_limit = False
-    product_ids: dict[str, None] = {str(product_id): None for product_id in _state_product_ids(state)}
-    category_product_ids = _state_category_product_ids(state)
-    if not dry_run and positions:
-        _save_next_state(state_path, collected_at, positions, start_index, _state_page(state),
-                         product_ids=list(product_ids), category_product_ids=category_product_ids)
-
-    for position_index, (category, market) in enumerate(positions[start_index:], start=start_index):
-        category_ids = category_product_ids.setdefault(category.code, {})
-        if _category_limit_reached(category_ids, per_category_product_limit):
-            if not dry_run:
-                _save_next_state(
-                    state_path,
-                    collected_at,
-                    positions,
-                    position_index,
-                    None,
-                    product_ids=list(product_ids),
-                    category_product_ids=category_product_ids,
-                )
-            continue
-        page = _state_page(state) if position_index == start_index else 1
-        while True:
-            if _deadline_reached(deadline_monotonic):
-                stopped_on_runtime_limit = True
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        page,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-            if not run_budget.can_call():
-                stopped_on_daily_request_limit = True
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        page,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-            try:
-                payload = client.get_item_list(
-                    ListRequest(
-                        market=market,
-                        sort=sort_code,
-                        size=config.discovery.list_page_size,
-                        page=page,
-                        category_code=category.code,
-                    )
-                )
-                run_budget.record_call()
-            except DomeggookApiError as exc:
-                failures += 1
-                LOGGER.error(
-                    "failed fixed list category=%s category_name=%r market=%s sort=%s page=%d error=%s",
-                    category.code,
-                    category.name,
-                    market,
-                    sort_code,
-                    page,
-                    exc,
-                )
-                break
-
-            items = parse_list_items(payload)
-            header = parse_list_header(payload)
-            page_count += 1
-            if not items:
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        None,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-
-            current_page = _positive_int(header.get("currentPage")) or page
-            items_per_page = _positive_int(header.get("itemsPerPage")) or config.discovery.list_page_size
-            effective_sort = str(header.get("sort") or sort_code)
-            discovery_target_records: list[dict[str, object]] = []
-            search_rank_records: list[dict[str, object]] = []
-
-            for index, item in enumerate(items, start=1):
-                if _category_limit_reached(category_ids, per_category_product_limit):
-                    break
-                product_id = parse_product_id(item)
-                if not product_id:
-                    continue
-                discovered += 1
-                product_ids.setdefault(str(product_id), None)
-                category_ids.setdefault(str(product_id), None)
-                rank = (current_page - 1) * items_per_page + index
-                record = {
-                    "collectedAt": collected_at,
-                    "keyword": category.name,
-                    "categoryCode": category.code,
-                    "categoryName": category.name,
-                    "categoryPath": list(category.path),
-                    "market": market,
-                    "sort": effective_sort,
-                    "requestedSort": sort_code,
-                    "reason": _discovery_reason(per_category_product_limit),
-                    "productId": product_id,
-                    "rank": rank,
-                }
-                discovery_target_records.append(record)
-                if effective_sort in RANKED_SORTS:
-                    search_rank_records.append(record)
-
-            if not dry_run:
-                require_database_enabled(project_root)
-                inserted_target_count += save_discovered_product_ids_if_enabled(
-                    project_root=project_root,
-                    platform="domeggook",
-                    records=discovery_target_records,
-                    logger=LOGGER,
-                )
-                save_search_ranks_if_enabled(
-                    project_root=project_root,
-                    platform="domeggook",
-                    records=search_rank_records,
-                    logger=LOGGER,
-                )
-
-            if _category_limit_reached(category_ids, per_category_product_limit):
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        None,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-            if len(items) < items_per_page:
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        None,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-            if page_limit is not None and page_count >= page_limit:
-                stopped_on_page_limit = True
-                if not dry_run:
-                    _save_next_state(
-                        state_path,
-                        collected_at,
-                        positions,
-                        position_index,
-                        page + 1,
-                        product_ids=list(product_ids),
-                        category_product_ids=category_product_ids,
-                    )
-                break
-            page += 1
-            if not dry_run:
-                _save_next_state(
-                    state_path,
-                    collected_at,
-                    positions,
-                    position_index,
-                    page,
-                    product_ids=list(product_ids),
-                    category_product_ids=category_product_ids,
-                )
-        if failures or stopped_on_runtime_limit or stopped_on_daily_request_limit or stopped_on_page_limit:
-            break
-
-    if not dry_run and not failures and not stopped_on_runtime_limit and not stopped_on_daily_request_limit and not stopped_on_page_limit:
-        clear_state(state_path)
-
-    return {
-        "status": "failed" if failures else "paused" if stopped_on_page_limit or stopped_on_runtime_limit or stopped_on_daily_request_limit else "completed",
-        "reason": "page_limit_reached" if stopped_on_page_limit else "runtime_limit_reached" if stopped_on_runtime_limit else "daily_request_limit_reached" if stopped_on_daily_request_limit else "range_finished",
-        "categoryCount": len(categories),
-        "marketCount": len(markets),
-        "pageCount": page_count,
-        "discoveredCount": discovered,
-        "uniqueProductCount": len(product_ids),
-        "perCategoryProductLimit": per_category_product_limit or 0,
-        "insertedTargetCount": inserted_target_count,
-        "failureCount": failures,
-        "runtimeLimitReached": int(stopped_on_runtime_limit),
-        "dailyRequestLimitReached": int(stopped_on_daily_request_limit),
-        "pageLimitReached": int(stopped_on_page_limit),
-        "_productIds": list(product_ids),
-    }
 
 
 def _select_categories(categories: list[Category], *, count: int, selection: str, seed: int) -> list[Category]:
@@ -413,115 +174,6 @@ def _load_fixed_categories(path: Path) -> list[Category]:
     return categories
 
 
-def _start_index(positions: list[tuple[Category, str]], state: dict[str, object]) -> int:
-    category_code = state.get("categoryCode")
-    market = state.get("market")
-    if not category_code or not market:
-        return 0
-    for index, (category, candidate_market) in enumerate(positions):
-        if category.code == category_code and candidate_market == market:
-            return index
-    return 0
-
-
-def _state_page(state: dict[str, object]) -> int:
-    try:
-        return max(int(state.get("nextPage", 1)), 1)
-    except (TypeError, ValueError):
-        return 1
-
-
-def _state_product_ids(state: dict[str, object]) -> list[str]:
-    raw_product_ids = state.get("productIds")
-    if not isinstance(raw_product_ids, list):
-        return []
-    return [str(product_id) for product_id in raw_product_ids if product_id not in (None, "")]
-
-
-def _state_category_product_ids(state: dict[str, object]) -> dict[str, dict[str, None]]:
-    raw_category_product_ids = state.get("categoryProductIds")
-    if not isinstance(raw_category_product_ids, dict):
-        return {}
-    result: dict[str, dict[str, None]] = {}
-    for category_code, raw_product_ids in raw_category_product_ids.items():
-        if not isinstance(raw_product_ids, list):
-            continue
-        result[str(category_code)] = {
-            str(product_id): None for product_id in raw_product_ids if product_id not in (None, "")
-        }
-    return result
-
-
-def _category_limit_reached(product_ids: dict[str, None], limit: int | None) -> bool:
-    return limit is not None and len(product_ids) >= limit
-
-
-def _discovery_state_filename(sort_code: str, per_category_product_limit: int | None) -> str:
-    safe_sort = _safe_state_part(sort_code)
-    if per_category_product_limit is None:
-        return f"fixed-category-discovery-{safe_sort}-state.json"
-    return f"fixed-category-discovery-{safe_sort}-limit-{per_category_product_limit}-state.json"
-
-
-def _detail_state_filename(sort_code: str, per_category_product_limit: int | None) -> str:
-    safe_sort = _safe_state_part(sort_code)
-    if per_category_product_limit is None:
-        return f"fixed-category-detail-{safe_sort}-state.json"
-    return f"fixed-category-detail-{safe_sort}-limit-{per_category_product_limit}-state.json"
-
-
-def _safe_state_part(value: str) -> str:
-    safe = "".join(ch for ch in value.lower() if ch.isalnum() or ch in ("-", "_"))
-    return safe or "default"
-
-
-def _discovery_reason(per_category_product_limit: int | None) -> str:
-    if per_category_product_limit is None:
-        return "fixed_category_full"
-    return "fixed_category_sample"
-
-
-def _save_next_state(
-    state_path: Path,
-    collected_at: str,
-    positions: list[tuple[Category, str]],
-    index: int,
-    next_page: int | None,
-    *,
-    product_ids: list[str],
-    category_product_ids: dict[str, dict[str, None]],
-) -> None:
-    if next_page is None:
-        if index + 1 >= len(positions):
-            clear_state(state_path)
-            return
-        index += 1
-        next_page = 1
-    category, market = positions[index]
-    save_state(
-        state_path,
-        {
-            "runCollectedAt": collected_at,
-            "categoryCode": category.code,
-            "market": market,
-            "nextPage": next_page,
-            "productIds": product_ids,
-            "categoryProductIds": {
-                category_code: list(ids)
-                for category_code, ids in sorted(category_product_ids.items())
-            },
-        },
-    )
-
-
-def _positive_int(value: object) -> int | None:
-    try:
-        parsed = int(str(value))
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed > 0 else None
-
-
 def _int_or_none(value: object) -> int | None:
     if value in (None, ""):
         return None
@@ -536,10 +188,6 @@ def _text_or_none(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _deadline_reached(deadline_monotonic: float | None) -> bool:
-    return deadline_monotonic is not None and time.monotonic() >= deadline_monotonic
 
 
 def _empty_details(discovery: dict[str, int]) -> dict[str, int]:

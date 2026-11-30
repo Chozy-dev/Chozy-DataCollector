@@ -11,7 +11,8 @@ from ..services.parsing import parse_detail_products
 from ..persistence.storage import FileLock, load_state, save_state
 from product_data_collector.domain.product_events import ProductEvent, utc
 from product_data_collector.domain.current_state import digest
-from product_data_collector.persistence import postgres_storage as pg
+from product_data_collector.persistence import product_snapshot_batch
+from product_data_collector.persistence.storage_values import advisory_lock_key
 from product_data_collector.persistence.product_events import insert_events
 from product_data_collector.persistence.product_storage_schema import uses_current_storage
 from product_data_collector.persistence.snapshot_payload import snapshot_row
@@ -27,7 +28,7 @@ def job_lock(connection, path, job):
         raise ValueError("Product sync requires migrated current product storage")
     with FileLock(path.with_suffix(".lock")):
         # Retain the namespace so existing and renamed workers still exclude each other.
-        key = pg._lock_key("domeggook-stage4", job)
+        key = advisory_lock_key("domeggook-stage4", job)
         acquired = connection.execute("SELECT pg_try_advisory_lock(%s) AS locked", (key,)).fetchone()["locked"]
         connection.commit()
         if not acquired:
@@ -115,7 +116,7 @@ def catalogue(connection, client, detail_client, state_path, *, mode="bootstrap"
                         (after is not None and after == state["after"])):
                     raise ValueError("Private catalogue returned a repeated or out-of-order page")
                 if ids:
-                    pg._save_product_batch(connection, detail_rows(detail_client, ids, retry_missing=retry_missing))
+                    product_snapshot_batch.save_product_batch(connection, detail_rows(detail_client, ids, retry_missing=retry_missing))
                 connection.commit()
                 next_state = dict(state, after=after, lastProductId=order[-1] if order else state["lastProductId"],
                                   pageCount=state["pageCount"] + 1,
@@ -207,7 +208,7 @@ def incremental(connection, private_client, detail_client, state_path, *, start=
                 for offset in range(0, len(ids), 100):
                     details.extend(detail_rows(detail_client, ids[offset:offset + 100], retry_missing=retry_missing))
                 if details:
-                    pg._save_product_batch(connection, details)
+                    product_snapshot_batch.save_product_batch(connection, details)
                     insert_events(connection, [sync_signal(r, pending["observedAt"]).record() for r in rows],
                                   request_refresh=False)
                 connection.commit()

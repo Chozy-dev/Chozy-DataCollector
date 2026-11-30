@@ -14,6 +14,8 @@
 | `product_data_collector/operations/` | 작업 순서·공동 API 예산·입력 보호·상태 |
 | `scripts/` | 개발 보조 도구. 업무 규칙은 패키지에 둔다. |
 
+도매꾹 고정 카테고리 명령은 `fixed_categories.py`에, 상품 탐색과 체크포인트 파일 처리는 같은 폴더의 `fixed_category_discovery.py`와 `fixed_category_state.py`에 있다. 야간 측정의 실행 흐름은 `operations/nightly.py`, 측정 상태와 재시도 판정은 `operations/nightly_report.py`에서 관리한다.
+
 저장 모듈은 [DATABASE](DATABASE.md#최신-상품), 재개·잠금 파일과 실험 산출물의 운영 규칙은 [RUNBOOK](RUNBOOK.md#로컬-자료-정리)에 있다.
 
 ## 데이터 흐름
@@ -85,7 +87,7 @@ flowchart LR
 
 가격·표시 정보만 바뀌면 해당 상품을 갱신하고 불필요한 공급사 peer 계산은 피한다. 실제 품절·재입고, 품절 근거, 공급사 소속·인증 변경과 만료는 필요한 공급사 영향 확장을 유지한다. 전체 추천 발행은 유효 집합 전체를 읽고 정렬·저장하므로 증분 계산량과 별도의 비용이다.
 
-증분 계산이 적거나 없어도 전체 추천 payload·순위와 인덱스의 발행 쓰기는 발생하며, 과거 배치 보존은 저장 공간을 누적 사용한다. 소규모 합성 조건의 쓰기/인덱스/FK/WAL·I/O는 계측했지만 목표 1,500만 상품의 처리시간·보관 용량은 미검증이다. 기존 planner/work_mem/CTE 정렬 대안은 채택하지 않았다. 비용 비교와 채택 결과는 [VALIDATION](VALIDATION.md#발행-쓰기-비용의-반복-비교), 우선순위는 [CONTEXT](CONTEXT.md#다음-작업-순서)를 따른다.
+증분 계산이 적거나 없어도 전체 추천 payload·순위와 인덱스의 발행 쓰기는 발생하며, 과거 배치 보존은 저장 공간을 누적 사용한다. 소규모 합성 조건의 쓰기/인덱스/FK/WAL·I/O는 계측했지만 목표 1,500만 상품의 처리시간·보관 용량은 미검증이다. 기존 planner/work_mem/CTE 정렬 대안은 채택하지 않았다. 비용 비교와 채택 결과는 [VALIDATION](validation/DATABASE_AND_SCORING.md#발행-쓰기-비용의-반복-비교), 우선순위는 [CONTEXT](CONTEXT.md#다음-작업-순서)를 따른다.
 
 발행은 scoring_runs 행의 FOR UPDATE 잠금으로 직접 호출까지 직렬화한다. 완료 배치 재호출은 아무 행도 추가하지 않으며, 새 배치의 전체 행 삽입과 완료 표시는 한 transaction이다. 발행 행의 고유 인덱스/FK는 유지하고 행마다 수행하던 ON CONFLICT 무시 처리를 제거했다. 정상 rollback에서는 미완료 발행 행이 남지 않는다. 이미 영속화된 미완료 배치에 행이 있으면 입력/기존 payload를 섞어 완료하지 않고 `review batch integrity`로 중단한다. 이 상태는 삭제나 강제 완료 대신 별도 무결성 검토가 필요하다. 동점 순서·불변 payload·이전 정상본과 다른 소싱처 완료본은 보존한다.
 

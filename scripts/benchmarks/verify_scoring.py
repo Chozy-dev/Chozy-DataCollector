@@ -46,7 +46,7 @@ for variant in ['before','after']:
                     for option in row['options_payload']:
                         if option.get('price') is not None:option['price']+=100
                 rows.append(row)
-            b._save_product_batch_with_retry(c,rows);changed+=len(rows)
+            b.save_product_batch_with_retry(c,rows);changed+=len(rows)
         assert changed==round(a.size*.01)
         result['pure_price_changed_count']=changed
         for platform in ['domeggook','ownerclan']:

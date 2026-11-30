@@ -5,6 +5,7 @@ from threading import Event
 import psycopg
 import pytest
 
+from product_data_collector.persistence import product_snapshot_batch
 from product_data_collector.persistence import postgres_storage as storage
 from product_data_collector.persistence.migrations import apply_migration
 from product_data_collector.persistence.schema import SchemaCompatibilityError
@@ -25,7 +26,7 @@ def count(db, table):
 
 
 def test_empty_schema_and_repeated_initialization_preserve_all_legacy_data(db):
-    storage._save_product_batch_with_retry(db, [row()])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row()])
     for column in ("current_payload", "comparable_payload", "comparable_fingerprint", "created_at", "updated_at"):
         db.execute(f"ALTER TABLE products ADD COLUMN {column} TEXT DEFAULT 'keep'")
     for table in ("product_change_history", "product_latest_fields", "product_prices", "product_inventory", "product_shipping_fees"):
@@ -48,7 +49,7 @@ def test_empty_schema_and_repeated_initialization_preserve_all_legacy_data(db):
 
 
 def test_incompatible_schema_fails_without_changing_data(db):
-    storage._save_product_batch_with_retry(db, [row()])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row()])
     db.execute("ALTER TABLE products RENAME COLUMN backup_image_url TO legacy_backup_image_url")
     db.commit()
     with pytest.raises(SchemaCompatibilityError, match="backup_image_url"):
@@ -75,17 +76,17 @@ def test_failed_migration_rolls_back_and_is_not_marked_applied(db, monkeypatch):
 
 @pytest.mark.parametrize("replay_at,price", [(OLD, 1), (NOW, 100), (NOW, 500)])
 def test_old_or_equal_observations_do_not_change_latest_or_history(db, replay_at, price):
-    storage._save_product_batch_with_retry(db, [row()])
-    assert storage._save_product_batch_with_retry(db, [row(at=replay_at, price=price)]) == 1
+    product_snapshot_batch.save_product_batch_with_retry(db, [row()])
+    assert product_snapshot_batch.save_product_batch_with_retry(db, [row(at=replay_at, price=price)]) == 1
     assert db.execute("SELECT product_name FROM products").fetchone()["product_name"] == "100"
     assert count(db, "product_history") == 1
-    storage._save_product_batch_with_retry(db, [row(at=NEW, price=200)])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row(at=NEW, price=200)])
     assert db.execute("SELECT product_name FROM products").fetchone()["product_name"] == "200"
     assert count(db, "product_history") == 2
 
 
 def test_product_observation_time_is_preserved_instead_of_save_time(db):
-    storage._save_product_batch_with_retry(db, [row()])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row()])
     storage._save_products_with_raw_samples(connection=db, batch_size=100, platform="ownerclan", collected_at=NEW,
         products=[{"productId": "A", "collectedAt": OLD, "productPrice": 1}], raw_sample_limit=0)
     assert db.execute("SELECT product_name FROM products").fetchone()["product_name"] == "100"
@@ -97,23 +98,23 @@ def test_partial_failure_reports_commits_and_pending_suffix_then_retries(db):
     db.commit()
     rows = [row("A"), row("B"), row("C")]
     with pytest.raises(storage.ProductSaveError) as error:
-        storage._save_product_batches(db, rows, 1)
+        product_snapshot_batch.save_product_batches(db, rows, 1)
     assert error.value.committed_ids == ("A",)
     assert error.value.pending_ids == ("B", "C")
     assert count(db, "products") == count(db, "product_history") == 1
     # Remove only the fault injection constraint in this isolated test schema.
     db.execute("ALTER TABLE products DROP CONSTRAINT test_reject_b")
     db.commit()
-    assert storage._save_product_batches(db, rows, 1) == 3
+    assert product_snapshot_batch.save_product_batches(db, rows, 1) == 3
     assert count(db, "products") == count(db, "product_history") == 3
 
 
 def test_history_failure_rolls_back_product_update_too(db):
-    storage._save_product_batch_with_retry(db, [row()])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row()])
     db.execute("ALTER TABLE product_history ADD CONSTRAINT reject_test_updates CHECK (change_type='initial')")
     db.commit()
     with pytest.raises(storage.ProductSaveError):
-        storage._save_product_batches(db, [row(at=NEW, price=999)], 100)
+        product_snapshot_batch.save_product_batches(db, [row(at=NEW, price=999)], 100)
     assert db.execute("SELECT product_name FROM products").fetchone()["product_name"] == "100"
     assert count(db, "product_history") == 1
 
@@ -131,19 +132,19 @@ def test_lost_commit_acknowledgement_is_safe_to_retry(db):
                 self.first = False
                 raise psycopg.OperationalError("lost commit acknowledgement")
 
-    assert storage._save_product_batch_with_retry(LostAck(), [row()]) == 1
+    assert product_snapshot_batch.save_product_batch_with_retry(LostAck(), [row()]) == 1
     assert count(db, "products") == count(db, "product_history") == 1
 
 
 def test_concurrent_first_insert_waits_and_does_not_duplicate_history(db, db_factory):
     # Hold the first insert uncommitted while a second session tries the same ID.
-    storage._save_product_batch(db, [row()])
+    product_snapshot_batch.save_product_batch(db, [row()])
     started = Event()
 
     def replay():
         connection = db_factory()
         started.set()
-        return storage._save_product_batch_with_retry(connection, [row()])
+        return product_snapshot_batch.save_product_batch_with_retry(connection, [row()])
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(replay)
@@ -154,10 +155,10 @@ def test_concurrent_first_insert_waits_and_does_not_duplicate_history(db, db_fac
 
 
 def test_concurrent_new_then_old_observation_cannot_regress(db, db_factory):
-    storage._save_product_batch_with_retry(db, [row(at=OLD)])
-    storage._save_product_batch(db, [row(at=NEW, price=300)])
+    product_snapshot_batch.save_product_batch_with_retry(db, [row(at=OLD)])
+    product_snapshot_batch.save_product_batch(db, [row(at=NEW, price=300)])
     with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(storage._save_product_batch_with_retry, db_factory(), [row(price=200)])
+        future = executor.submit(product_snapshot_batch.save_product_batch_with_retry, db_factory(), [row(price=200)])
         db.commit()
         future.result(timeout=10)
     assert db.execute("SELECT product_name FROM products").fetchone()["product_name"] == "300"
@@ -263,14 +264,16 @@ def test_discovery_commit_then_checkpoint_failure_does_not_duplicate_ranks(db, m
     from domeggook_API.workflows import discover_products as workflow
     from tests.unit.domeggook.test_discover_collect import FakeClient, _config
     from domeggook_API.persistence.storage import load_state
+    from product_data_collector.persistence import discovery_storage
 
     @contextmanager
     def connection(_):
         yield db
 
-    monkeypatch.setattr(storage, "connect", connection)
-    monkeypatch.setattr(storage, "load_postgres_config", lambda _: None)
-    monkeypatch.setattr(storage, "ensure_schema_initialized", lambda *_: None)
+    monkeypatch.setattr(discovery_storage, "connect", connection)
+    monkeypatch.setattr(discovery_storage, "load_postgres_config", lambda _: None)
+    monkeypatch.setattr(discovery_storage, "ensure_schema_initialized", lambda *_: None)
+    monkeypatch.setattr(discovery_storage, "postgres_enabled", lambda _: True)
     monkeypatch.setattr(storage, "postgres_enabled", lambda _: True)
     monkeypatch.setattr(workflow, "postgres_enabled", lambda _: True)
     real_clear = workflow.clear_state

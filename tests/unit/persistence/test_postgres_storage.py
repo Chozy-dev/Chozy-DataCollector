@@ -4,19 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from product_data_collector.persistence import postgres_storage
-from product_data_collector.persistence.postgres_storage import (
+from product_data_collector.persistence import postgres_storage, product_snapshot_batch
+from product_data_collector.persistence.discovery_storage import (
     _bulk_upsert_discovery_targets,
-    _bulk_upsert_products,
     _bulk_upsert_search_ranks,
     _count_new_discovery_targets,
     _discovery_target_rows,
+    _search_rank_rows,
+)
+from product_data_collector.persistence.product_snapshot_batch import (
+    _bulk_upsert_products,
     _history_insert_plans,
     _history_state,
-    _has_inventory_snapshot,
-    _has_shipping_snapshot,
+)
+from product_data_collector.persistence.snapshot_payload import _has_inventory_snapshot, _has_shipping_snapshot
+from product_data_collector.persistence.postgres_storage import (
     _product_batch_size,
-    _search_rank_rows,
     _snapshot_row,
     init_schema,
     load_postgres_config,
@@ -740,7 +743,7 @@ def test_discovery_and_rank_rows_are_bulk_upserted() -> None:
 
 
 def test_save_products_with_raw_samples_prunes_to_platform_retention(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(postgres_storage, "_save_product_batch_with_retry", lambda connection, batch: len(batch))
+    monkeypatch.setattr(product_snapshot_batch, "save_product_batch_with_retry", lambda connection, batch: len(batch))
     products = [
         {"productId": f"raw-{index}", "collectedAt": "2026-08-30T10:00:00Z", "raw": {"index": index}}
         for index in range(105)
@@ -765,7 +768,7 @@ def test_save_products_with_raw_samples_prunes_to_platform_retention(monkeypatch
 def test_save_products_with_zero_raw_sample_limit_preserves_existing_samples(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(postgres_storage, "_save_product_batch_with_retry", lambda connection, batch: len(batch))
+    monkeypatch.setattr(product_snapshot_batch, "save_product_batch_with_retry", lambda connection, batch: len(batch))
     connection = _BulkConnection()
 
     result = postgres_storage._save_products_with_raw_samples(
@@ -784,12 +787,12 @@ def test_save_products_with_zero_raw_sample_limit_preserves_existing_samples(
 
 def test_failed_commit_is_never_counted_as_confirmed(monkeypatch):
     connection = _BulkConnection()
-    monkeypatch.setattr(postgres_storage, "_save_product_batch", lambda *args: 1)
+    monkeypatch.setattr(product_snapshot_batch, "save_product_batch", lambda *args: 1)
     def fail_commit():
         raise RuntimeError("commit failed")
     monkeypatch.setattr(connection, "commit", fail_commit)
     with pytest.raises(postgres_storage.ProductSaveError) as error:
-        postgres_storage._save_product_batches(connection, [_snapshot_row("ownerclan", "2026-01-01T00:00:00Z", {"productId": "A"})], 100)
+        product_snapshot_batch.save_product_batches(connection, [_snapshot_row("ownerclan", "2026-01-01T00:00:00Z", {"productId": "A"})], 100)
     assert error.value.committed_ids == ()
     assert error.value.pending_ids == ("A",)
     assert connection.rollbacks == 2

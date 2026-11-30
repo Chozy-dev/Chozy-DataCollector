@@ -3,6 +3,8 @@ from copy import deepcopy
 from unittest.mock import Mock
 import pytest
 
+from product_data_collector.persistence.snapshot_payload import snapshot_row
+
 from tests.unit.domeggook.test_private_sync import page, signal, detail
 from domeggook_API.workflows import product_sync as s
 from domeggook_API.api.client import CallBudgetExhausted
@@ -112,9 +114,9 @@ def test_failed_page_does_not_advance_and_retries(db, tmp_path, monkeypatch, fai
 
 
 def test_old_inflight_detail_cannot_overwrite_new_sync(db, tmp_path):
-    old = s.pg._snapshot_row("domeggook", START, {"productId": "10", "productName": "old", "prices": {"supplyPrice": 1}})
+    old = snapshot_row("domeggook", START, {"productId": "10", "productName": "old", "prices": {"supplyPrice": 1}})
     assert run(db, tmp_path / "sync.json", detail_client=Details(price=200))["status"] == "completed"
-    s.pg._save_product_batch(db, [old])
+    s.product_snapshot_batch.save_product_batch(db, [old])
     db.commit()
     assert db.execute("SELECT price_info FROM products").fetchone()["price_info"]["supplyCurrentSupplyPrice"] == 200
 
@@ -194,16 +196,16 @@ def test_lost_commit_ack_replay_is_idempotent(db, tmp_path, monkeypatch):
 
 
 def test_catalogue_rolls_back_failed_page_and_resumes(db, tmp_path, monkeypatch):
-    original = s.pg._save_product_batch
+    original = s.product_snapshot_batch.save_product_batch
     def fail_second(conn, rows):
         original(conn, rows)
         if rows[0]["external_product_id"] == "10":
             raise RuntimeError("second page save failed")
-    monkeypatch.setattr(s.pg, "_save_product_batch", fail_second)
+    monkeypatch.setattr(s.product_snapshot_batch, "save_product_batch", fail_second)
     path, private, details = tmp_path / "bootstrap.json", catalogue_search(), Details()
     assert s.catalogue(db, private, details, path, page_size=2)["status"] == "failed"
     assert load_state(path)["after"] == [20] and count(db, "products") == 2
-    monkeypatch.setattr(s.pg, "_save_product_batch", original)
+    monkeypatch.setattr(s.product_snapshot_batch, "save_product_batch", original)
     private.search.side_effect = None
     private.search.return_value = page([signal("10")])
     assert s.catalogue(db, private, details, path, page_size=2)["status"] == "completed"
