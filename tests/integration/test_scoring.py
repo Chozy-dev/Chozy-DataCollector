@@ -270,13 +270,13 @@ def test_sample_bounded_and_repeatable(scoring):
 
 def test_certified_observed_prices_initial_unchanged_and_dedup(scoring):
     from domeggook_API.services.parsing import parse_detail_product
-    from product_data_collector.persistence import postgres_storage as storage
+    from product_data_collector.persistence import postgres_storage as storage, product_snapshot_batch
     db=scoring
     for offset,price in [(-100,100),(-2,120),(-1,120)]:
         at=AT+timedelta(days=offset)
         raw={'no':'A','basis':{'status':'판매중'},'channel':{'supply':'1'},'price':{'supply':price}}
         normalized=parse_detail_product(raw,at.isoformat())
-        storage._save_product_batch_with_retry(db,[storage._snapshot_row('domeggook',at.isoformat(),normalized)])
+        product_snapshot_batch.save_product_batch_with_retry(db,[storage._snapshot_row('domeggook',at.isoformat(),normalized)])
     p=db.execute("SELECT * FROM products WHERE external_product_id='A'").fetchone()
     certify(db,p,'price')
     db.execute("UPDATE scoring_coverage SET evidence='{\"stream\":\"observed_supply_v1\",\"fixture_only\":true,\"stockout_state_at_valid_from\":\"available\"}' WHERE product_id=%s",(p['id'],))

@@ -3,7 +3,7 @@ from itertools import islice
 
 from psycopg.types.json import Jsonb
 
-from .postgres_storage import _lock_key
+from .storage_values import advisory_lock_key
 from .storage_values import json_safe
 
 
@@ -46,7 +46,7 @@ def save_events(connection, events, *, request_refresh=True, scope=None, batch_s
 def insert_events(connection, rows, *, request_refresh=True, scope=None):
     """Transaction primitive; caller must commit before acknowledging progress."""
     from .detail_refresh import _request_refresh
-    locks = sorted({_lock_key(r["platform"], r["external_product_id"]) for r in rows})
+    locks = sorted({advisory_lock_key(r["platform"], r["external_product_id"]) for r in rows})
     with connection.cursor() as cursor:
         cursor.executemany("SELECT pg_advisory_xact_lock(%s)", [(key,) for key in locks])
     json_columns = {"option_reference", "raw_before", "raw_after", "verified_before", "verified_after",

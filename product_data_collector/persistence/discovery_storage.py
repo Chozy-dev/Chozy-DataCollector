@@ -1,14 +1,132 @@
-"""Discovery target and search rank rows within a caller-owned transaction."""
+"""Persistence for discovery targets and search ranks."""
+import logging
+from pathlib import Path
 from collections.abc import Iterable
 from typing import Any
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from .postgres_connection import connect, ensure_schema_initialized, load_postgres_config, postgres_enabled
 from .storage_values import json_safe, parse_datetime, text_or_none
 
 
 DOMEGGOOK_RANKED_SORTS = {"ha", "rd"}
+
+
+def discovered_product_ids(
+    *,
+    project_root: Path,
+    platform: str,
+    limit: int | None = None,
+) -> list[str]:
+    if not postgres_enabled(project_root):
+        return []
+    config = load_postgres_config(project_root)
+    with connect(config) as connection:
+        ensure_schema_initialized(config, connection)
+        query = """
+            SELECT external_product_id
+            FROM product_discovery_targets
+            WHERE platform = %s AND active
+            ORDER BY first_discovered_at, external_product_id
+        """
+        params: tuple[Any, ...] = (platform,)
+        if limit is not None:
+            query += " LIMIT %s"
+            params = (platform, limit)
+        rows = connection.execute(query, params).fetchall()
+    return [str(row["external_product_id"]) for row in rows]
+
+
+def save_discovered_product_ids_if_enabled(
+    *,
+    project_root: Path,
+    platform: str,
+    records: Iterable[dict[str, Any]],
+    logger: logging.Logger | None = None,
+) -> int:
+    if not postgres_enabled(project_root):
+        return 0
+
+    rows = _discovery_target_rows(platform, records)
+    if not rows:
+        return 0
+
+    inserted_count = 0
+    config = load_postgres_config(project_root)
+    with connect(config) as connection:
+        ensure_schema_initialized(config, connection)
+        inserted_count = _count_new_discovery_targets(connection, platform, rows)
+        _bulk_upsert_discovery_targets(connection, rows)
+        connection.commit()
+    if logger is not None:
+        logger.info("saved PostgreSQL discovery targets count=%d newCount=%d", len(rows), inserted_count)
+    return inserted_count
+
+
+def save_search_ranks_if_enabled(
+    *,
+    project_root: Path,
+    platform: str,
+    records: Iterable[dict[str, Any]],
+    logger: logging.Logger | None = None,
+) -> int:
+    if not postgres_enabled(project_root):
+        return 0
+
+    rows = _search_rank_rows(platform, records)
+    if not rows:
+        return 0
+
+    config = load_postgres_config(project_root)
+    with connect(config) as connection:
+        ensure_schema_initialized(config, connection)
+        _bulk_upsert_search_ranks(connection, rows)
+        connection.commit()
+    if logger is not None:
+        logger.info("saved PostgreSQL search ranks count=%d", len(rows))
+    return len(rows)
+
+
+def save_discovery_targets_and_search_ranks_if_enabled(
+    *,
+    project_root: Path,
+    platform: str,
+    discovery_records: Iterable[dict[str, Any]],
+    search_rank_records: Iterable[dict[str, Any]],
+    logger: logging.Logger | None = None,
+) -> dict[str, int]:
+    if not postgres_enabled(project_root):
+        return {"insertedTargetCount": 0, "discoveryTargetCount": 0, "searchRankCount": 0}
+
+    discovery_rows = _discovery_target_rows(platform, discovery_records)
+    rank_rows = _search_rank_rows(platform, search_rank_records)
+    if not discovery_rows and not rank_rows:
+        return {"insertedTargetCount": 0, "discoveryTargetCount": 0, "searchRankCount": 0}
+
+    inserted_count = 0
+    config = load_postgres_config(project_root)
+    with connect(config) as connection:
+        ensure_schema_initialized(config, connection)
+        if discovery_rows:
+            inserted_count = _count_new_discovery_targets(connection, platform, discovery_rows)
+            _bulk_upsert_discovery_targets(connection, discovery_rows)
+        if rank_rows:
+            _bulk_upsert_search_ranks(connection, rank_rows)
+        connection.commit()
+    if logger is not None:
+        logger.info(
+            "saved PostgreSQL discovery rows discoveryTargetCount=%d newCount=%d searchRankCount=%d",
+            len(discovery_rows),
+            inserted_count,
+            len(rank_rows),
+        )
+    return {
+        "insertedTargetCount": inserted_count,
+        "discoveryTargetCount": len(discovery_rows),
+        "searchRankCount": len(rank_rows),
+    }
 
 
 def _search_rank_rows(platform: str, records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

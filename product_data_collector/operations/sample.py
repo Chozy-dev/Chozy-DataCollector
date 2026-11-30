@@ -28,14 +28,14 @@ from ownerclan_API.config import load_config
 from ownerclan_API.services.normalization import extract_connection_items, normalize_item
 from ownerclan_API.workflows.history_sync import collect_history, refresh_details
 from product_data_collector.common.collection_state import next_page_cursor
-from product_data_collector.persistence import postgres_storage as pg
+from product_data_collector.persistence import product_snapshot_batch
 from product_data_collector.persistence.migrations import apply_migration
-from product_data_collector.persistence.postgres_connection import load_postgres_config, open_connection
+from product_data_collector.persistence.postgres_connection import init_schema, load_postgres_config, open_connection
 from product_data_collector.persistence.scoring import run_scoring
 from product_data_collector.persistence.snapshot_payload import snapshot_row
 from .budget import BudgetSession
 from .fence import certify_collection
-from .nightly import OWNERCLAN_OPERATION_RPM, RPM, Report, now, parse_time, retry_decision
+from .nightly_report import OWNERCLAN_OPERATION_RPM, RPM, Report, now, parse_time, retry_decision
 
 SAMPLE_DB = "collector_nightly_sample"
 ROOT = Path("artifacts/measurements/supplier-sample")
@@ -77,7 +77,7 @@ def initialize(settings, schema):
     with sample_connect() as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         conn.commit()
-        pg.init_schema(conn)
+        init_schema(conn)
         for migration in MIGRATIONS:
             apply_migration(conn, migration)
     return budget_connect, sample_connect
@@ -106,7 +106,7 @@ def owner_catalogue(conn, client, page_size, pages, report, stop):
             raise ValueError("Invalid Ownerclan catalogue page")
         observed = now().isoformat()
         rows = [snapshot_row("ownerclan", observed, normalize_item(item, observed)) for item in items]
-        pg._save_product_batch(conn, rows)
+        product_snapshot_batch.save_product_batch(conn, rows)
         conn.commit()
         processed += len(rows)
         report.progress("initial_collection", processed, page_size * pages)

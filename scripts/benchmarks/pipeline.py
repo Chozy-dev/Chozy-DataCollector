@@ -10,7 +10,8 @@ import psutil
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from product_data_collector.persistence.postgres_storage import init_schema, _snapshot_row, _save_product_batch_with_retry
+from product_data_collector.persistence.postgres_storage import init_schema, _snapshot_row
+from product_data_collector.persistence.product_snapshot_batch import save_product_batch_with_retry
 from product_data_collector.persistence.migrations import apply_migration
 from product_data_collector.persistence.product_events import save_events
 from product_data_collector.domain.product_events import ProductEvent
@@ -208,7 +209,7 @@ def run(cfg):
                             sem=stock_semantic(scenario,phase)
                             events.append(ProductEvent(platform,f'S9-{i}','SYNTHETIC_FIXTURE_ONLY',sem,AT+timedelta(days=day),AT,sem,{'fixture_only':True,'scenario':scenario}))
                     gen+=time.perf_counter()-t;t=time.perf_counter()
-                    if rows:_save_product_batch_with_retry(c,rows)
+                    if rows:save_product_batch_with_retry(c,rows)
                     if events:save_events(c,events,request_refresh=False)
                     load+=time.perf_counter()-t
             print(f'load {cfg.size}: phase {phase+1}/6 elapsed={time.perf_counter()-wall:.1f}s',flush=True)
@@ -230,7 +231,7 @@ def run(cfg):
             for i in sorted(selected):
                 rows.append(fixture(i,platform,AT+timedelta(hours=1),cfg,6));changed.append(i)
             if rows:
-                _save_product_batch_with_retry(c,rows)
+                save_product_batch_with_retry(c,rows)
                 save_events(c,[ProductEvent(platform,f'S9-{i}','SYNTHETIC_FIXTURE_ONLY','restocked',AT+timedelta(hours=1),AT+timedelta(hours=1),'restocked',{'fixture_only':True}) for i in selected if i%10==4],request_refresh=False)
         result['changed_count']=len(changed);result['change_write_seconds']=time.perf_counter()-t
         for platform in ['domeggook','ownerclan']:
@@ -243,7 +244,7 @@ def run(cfg):
         peer=c.execute("SELECT * FROM products WHERE platform='ownerclan' AND external_product_id='S9-4'").fetchone()
         vendor=peer['source_specific']['vendorKey']
         result['supplier_affected_expected']=c.execute("SELECT count(*) n FROM products WHERE platform='ownerclan' AND source_specific->>'vendorKey'=%s",(vendor,)).fetchone()['n']
-        _save_product_batch_with_retry(c,[fixture(4,'ownerclan',AT+timedelta(days=1,hours=1),cfg,7)])
+        save_product_batch_with_retry(c,[fixture(4,'ownerclan',AT+timedelta(days=1,hours=1),cfg,7)])
         save_events(c,[ProductEvent('ownerclan','S9-4','SYNTHETIC_FIXTURE_ONLY','soldout',AT+timedelta(days=1,hours=1),AT+timedelta(days=1,hours=1),'soldout',{'fixture_only':True})],request_refresh=False)
         result['runs'].append(measure_run(c,schema,cfg.size,'ownerclan','incremental','supplier-ownerclan',AT+timedelta(days=1,hours=2)))
         missing_evidence_probe(c,schema,cfg.size,result)

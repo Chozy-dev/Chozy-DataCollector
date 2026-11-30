@@ -11,6 +11,7 @@ from domeggook_API.services.parsing import parse_detail_product
 from ownerclan_API.services.normalization import normalize_item
 from product_data_collector.domain.current_state import option_states
 from product_data_collector.domain.product_events import ownerclan_event
+from product_data_collector.persistence import product_snapshot_batch
 from product_data_collector.persistence import postgres_storage as storage
 from product_data_collector.persistence.current_state import (
     history_context, iter_history_window, read_current_product, read_product_options,
@@ -22,7 +23,7 @@ END = datetime(2026, 11, 19, tzinfo=timezone.utc)
 
 
 def save(db, platform, product):
-    storage._save_product_batch_with_retry(
+    product_snapshot_batch.save_product_batch_with_retry(
         db, [storage._snapshot_row(platform, product["collectedAt"], product)])
 
 

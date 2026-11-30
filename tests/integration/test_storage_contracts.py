@@ -8,6 +8,7 @@ import pytest
 
 from ownerclan_API.services.normalization import normalize_item
 from product_data_collector.domain.product_events import ownerclan_event, domeggook_event, observation_event
+from product_data_collector.persistence import product_snapshot_batch
 from product_data_collector.persistence import postgres_storage as storage
 from product_data_collector.persistence.backfill import backfill_batch, integrity_counts
 from product_data_collector.persistence.current_state import (
@@ -28,7 +29,7 @@ def product(key="A", price=100, at=NOW, options=None, **changes):
 
 
 def save(db, p):
-    return storage._save_product_batch_with_retry(db, [storage._snapshot_row("ownerclan", p["collectedAt"], p)])
+    return product_snapshot_batch.save_product_batch_with_retry(db, [storage._snapshot_row("ownerclan", p["collectedAt"], p)])
 
 
 def event(key="A", **changes):
@@ -129,7 +130,7 @@ def test_option_batch_marks_missing_for_each_complete_product_only(db):
         product("C", at=NEW, price=300),
     ]
     rows = [storage._snapshot_row("ownerclan", NEW, p) for p in observations]
-    assert storage._save_product_batch_with_retry(db, rows) == 3
+    assert product_snapshot_batch.save_product_batch_with_retry(db, rows) == 3
 
     options = db.execute("""
         SELECT p.external_product_id, o.membership_status, o.price
@@ -222,7 +223,7 @@ def test_failed_detail_or_expired_lease_cannot_mark_work_done(db):
 
 def test_concurrent_same_time_latest_options_and_event_first_race(db, db_factory):
     save_events(db, [event()])
-    storage._save_product_batch(db, [storage._snapshot_row("ownerclan", NOW, product(price=100))])
+    product_snapshot_batch.save_product_batch(db, [storage._snapshot_row("ownerclan", NOW, product(price=100))])
     started = Event()
     def second():
         other = db_factory()
@@ -385,7 +386,7 @@ def test_backfill_waiting_for_new_observation_does_not_overwrite_it(db, db_facto
     monkeypatch.setenv("COLLECTOR_STORAGE_VERSION", "1")
     save(db, product())
     monkeypatch.setenv("COLLECTOR_STORAGE_VERSION", "2")
-    storage._save_product_batch(db, [storage._snapshot_row("ownerclan", NEW, product(price=999, at=NEW))])
+    product_snapshot_batch.save_product_batch(db, [storage._snapshot_row("ownerclan", NEW, product(price=999, at=NEW))])
     started = Event()
     def backfill():
         other = db_factory()

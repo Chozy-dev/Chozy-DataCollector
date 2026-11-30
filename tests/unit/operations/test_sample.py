@@ -128,7 +128,7 @@ def test_owner_catalogue_stops_even_if_provider_has_more_pages(monkeypatch):
     monkeypatch.setattr(sample, "normalize_item", lambda item, _now: item)
     monkeypatch.setattr(sample, "snapshot_row", lambda _source, _now, item: item)
     persist = Mock()
-    monkeypatch.setattr(sample.pg, "_save_product_batch", persist)
+    monkeypatch.setattr(sample.product_snapshot_batch, "save_product_batch", persist)
     assert sample.owner_catalogue(conn, client, 500, 2, report, Event())
     assert client.calls == persist.call_count == 2
     assert conn.commit.call_count == 2

@@ -10,7 +10,8 @@ from ownerclan_API.workflows import bootstrap as bs
 from ownerclan_API.persistence.storage import load_state
 from product_data_collector.persistence.detail_refresh import claim_refreshes, complete_refresh
 from product_data_collector.persistence.product_events import save_events as real_save, EventSaveError
-from product_data_collector.persistence.postgres_storage import _snapshot_row, _save_product_batch_with_retry
+from product_data_collector.persistence.postgres_storage import _snapshot_row
+from product_data_collector.persistence.product_snapshot_batch import save_product_batch_with_retry
 
 
 def capture(db, tmp_path, client, **kwargs):
@@ -70,7 +71,7 @@ def test_page_replay_after_partial_batch_or_lost_commit(db, tmp_path, monkeypatc
 
 def test_ninety_day_backfill_resumes_and_dedupes_without_reversing_current(db, tmp_path):
     current = hs.normalize_item(_item("A"), hs.clock())
-    _save_product_batch_with_retry(db, [_snapshot_row("ownerclan", current["collectedAt"], current)])
+    save_product_batch_with_retry(db, [_snapshot_row("ownerclan", current["collectedAt"], current)])
     before = db.execute("SELECT last_collected_at FROM products").fetchone()["last_collected_at"]
     lo, hi = "2026-06-18T00:00:00Z", "2026-09-16T00:00:00Z"
     config = _config(tmp_path)
@@ -93,7 +94,7 @@ def test_bootstrap_overlap_with_newer_detail_and_crash_recovery(db, tmp_path, mo
     monkeypatch.setattr(hs, "storage_connection", connection)
     def save(**kwargs):
         products = kwargs["products"]
-        _save_product_batch_with_retry(db, [_snapshot_row("ownerclan", p["collectedAt"], p) for p in products])
+        save_product_batch_with_retry(db, [_snapshot_row("ownerclan", p["collectedAt"], p) for p in products])
         return {"snapshotCount": len(products)}
     monkeypatch.setattr(bs, "save_products_with_raw_samples_if_enabled", save)
     config = _config(tmp_path)
@@ -129,7 +130,7 @@ def test_bootstrap_snapshot_commit_reply_loss_replays_without_duplicate_history(
     lost = [True]
     def save(**kwargs):
         products = kwargs["products"]
-        _save_product_batch_with_retry(db, [_snapshot_row("ownerclan", p["collectedAt"], p) for p in products])
+        save_product_batch_with_retry(db, [_snapshot_row("ownerclan", p["collectedAt"], p) for p in products])
         if lost.pop() if lost else False:
             raise RuntimeError("snapshot commit response lost")
         return {"snapshotCount": len(products)}

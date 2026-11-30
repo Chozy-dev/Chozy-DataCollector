@@ -60,7 +60,7 @@ Open API 목록·일반 상세, 도매매 채널 상세, Private 변경 검색�
 
 dateModify는 raw에 남기되 사건 발생시각으로 만들지 않는다. 결과는 내부 `modification_signal`, occurred_at=NULL, ambiguous identity로 저장한다. 원본 전후값·실제 사건 종류를 추정하지 않는다. `channel.supply=true`는 현재 채널에서 이탈한 상품을 놓칠 수 있어 승인 후 복구 정책을 검토한다.
 
-[검증 및 시간 추정](VALIDATION.md#도매매-private-전체일일-수집) · [실행 절차](RUNBOOK.md#도매매-일일-동기화)
+[검증 및 시간 추정](validation/SUPPLIER_COLLECTION.md#도매매-private-전체일일-수집) · [실행 절차](RUNBOOK.md#도매매-일일-동기화)
 
 ## 쿠팡
 

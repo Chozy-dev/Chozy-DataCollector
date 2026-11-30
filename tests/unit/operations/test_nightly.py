@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from threading import Event
 
 from domeggook_API.persistence.storage import load_state
-from product_data_collector.operations import nightly
+from product_data_collector.operations import nightly_report as nightly
 
 
 def test_retry_wait_survives_shutdown_and_uses_longer_provider_delay(tmp_path, monkeypatch):

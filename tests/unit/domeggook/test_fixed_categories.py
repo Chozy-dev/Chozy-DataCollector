@@ -3,9 +3,8 @@ import json
 
 from domeggook_API.config import DetailsConfig, DiscoveryConfig, DomeggookConfig, RequestConfig
 from domeggook_API.persistence.storage import atomic_write_json
+from domeggook_API.workflows.fixed_category_state import detail_state_filename, discovery_state_filename
 from domeggook_API.workflows.fixed_categories import (
-    _detail_state_filename,
-    _discovery_state_filename,
     collect_fixed_category_products,
     save_fixed_leaf_categories,
 )
@@ -95,10 +94,10 @@ def test_collect_fixed_category_products_discovers_then_collects_only_fixed_ids(
     )
     saved_targets = []
     monkeypatch.setattr(
-        "domeggook_API.workflows.fixed_categories.save_discovered_product_ids_if_enabled",
+        "domeggook_API.workflows.fixed_category_discovery.save_discovered_product_ids_if_enabled",
         lambda **kwargs: saved_targets.extend(kwargs["records"]) or len(kwargs["records"]),
     )
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_search_ranks_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_search_ranks_if_enabled", lambda **kwargs: 0)
     client = FakeClient()
 
     result = collect_fixed_category_products(
@@ -137,10 +136,10 @@ def test_collect_fixed_category_products_limits_unique_products_per_category(tmp
     )
     saved_targets = []
     monkeypatch.setattr(
-        "domeggook_API.workflows.fixed_categories.save_discovered_product_ids_if_enabled",
+        "domeggook_API.workflows.fixed_category_discovery.save_discovered_product_ids_if_enabled",
         lambda **kwargs: saved_targets.extend(kwargs["records"]) or len(kwargs["records"]),
     )
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_search_ranks_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_search_ranks_if_enabled", lambda **kwargs: 0)
     client = FakeClient()
 
     result = collect_fixed_category_products(
@@ -178,8 +177,8 @@ def test_collect_fixed_category_products_discovery_only_skips_details(tmp_path, 
             ]
         },
     )
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_discovered_product_ids_if_enabled", lambda **kwargs: 0)
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_search_ranks_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_discovered_product_ids_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_search_ranks_if_enabled", lambda **kwargs: 0)
     client = FakeClient()
 
     result = collect_fixed_category_products(
@@ -210,8 +209,8 @@ def test_fixed_category_sample_state_files_are_separate_by_sort(tmp_path, monkey
             ]
         },
     )
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_discovered_product_ids_if_enabled", lambda **kwargs: 0)
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.save_search_ranks_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_discovered_product_ids_if_enabled", lambda **kwargs: 0)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.save_search_ranks_if_enabled", lambda **kwargs: 0)
 
     collect_fixed_category_products(
         tmp_path,
@@ -241,10 +240,10 @@ def test_fixed_category_sample_state_files_are_separate_by_sort(tmp_path, monkey
 
 
 def test_fixed_category_detail_state_files_are_separate_by_sort():
-    assert _detail_state_filename("rd", 200) == "fixed-category-detail-rd-limit-200-state.json"
-    assert _detail_state_filename("da", 200) == "fixed-category-detail-da-limit-200-state.json"
-    assert _discovery_state_filename("rd", 200) == "fixed-category-discovery-rd-limit-200-state.json"
-    assert _discovery_state_filename("da", 200) == "fixed-category-discovery-da-limit-200-state.json"
+    assert detail_state_filename("rd", 200) == "fixed-category-detail-rd-limit-200-state.json"
+    assert detail_state_filename("da", 200) == "fixed-category-detail-da-limit-200-state.json"
+    assert discovery_state_filename("rd", 200) == "fixed-category-discovery-rd-limit-200-state.json"
+    assert discovery_state_filename("da", 200) == "fixed-category-discovery-da-limit-200-state.json"
 
 
 def _config():
@@ -264,7 +263,7 @@ def _config():
 
 @pytest.fixture(autouse=True)
 def confirmed_product_saves(monkeypatch):
-    monkeypatch.setattr("domeggook_API.workflows.fixed_categories.require_database_enabled", lambda _: None)
+    monkeypatch.setattr("domeggook_API.workflows.fixed_category_discovery.require_database_enabled", lambda _: None)
     monkeypatch.setattr(
         "domeggook_API.workflows.collect_product_details.save_products_with_raw_samples_if_enabled",
         lambda **kwargs: {"rawSampleCount": 0, "snapshotCount": len(list(kwargs["products"]))},

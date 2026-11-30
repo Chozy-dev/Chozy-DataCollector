@@ -5,7 +5,8 @@ import os
 
 from product_data_collector.domain.current_state import CURRENT_COLUMNS, project_current
 from .current_state import legacy_rows, legacy_snapshot, compare_current_batch
-from .postgres_storage import _lock_key, current_params
+from .product_snapshot_batch import current_params
+from .storage_values import advisory_lock_key
 from .product_options import save_options
 
 
@@ -13,7 +14,7 @@ def backfill_batch(connection, *, name="stage2_current_v1", batch_size=500):
     if not 1 <= batch_size <= 10000:
         raise ValueError("Invalid batch size")
     try:
-        connection.execute("SELECT pg_advisory_xact_lock(%s)", (_lock_key("backfill", name),))
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", (advisory_lock_key("backfill", name),))
         connection.execute(
             "INSERT INTO storage_backfill_progress(name, high_product_id) SELECT %s, COALESCE(max(id),0) FROM products "
             "ON CONFLICT(name) DO NOTHING", (name,),
@@ -28,7 +29,7 @@ def backfill_batch(connection, *, name="stage2_current_v1", batch_size=500):
         ).fetchall()
         with connection.cursor() as cursor:
             cursor.executemany("SELECT pg_advisory_xact_lock(%s)",
-                [(key,) for key in sorted({_lock_key(r["platform"], r["external_product_id"]) for r in keys})])
+                [(key,) for key in sorted({advisory_lock_key(r["platform"], r["external_product_id"]) for r in keys})])
         # Re-read after locks. New collection may have committed while this batch waited.
         rows = legacy_rows(connection, [r["id"] for r in keys])
         updated = 0

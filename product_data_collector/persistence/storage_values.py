@@ -1,6 +1,7 @@
 """Shared value conversions for PostgreSQL payloads."""
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 from typing import Any
 
 
@@ -27,3 +28,8 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, list):
         return [json_safe(child) for child in value]
     return value
+
+
+def advisory_lock_key(namespace: str, key: str) -> int:
+    digest = hashlib.sha256(f"{namespace}\0{key}".encode()).digest()[:8]
+    return int.from_bytes(digest, "big", signed=True)

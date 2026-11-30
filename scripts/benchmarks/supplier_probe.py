@@ -1,7 +1,7 @@
 """Measure a genuine first stockout of a previously available certified peer."""
 import json
 from datetime import timedelta
-from scripts.benchmarks.pipeline import AT,OUT,connect,guard,measure_run,ProductEvent,save_events,fixture,_save_product_batch_with_retry
+from scripts.benchmarks.pipeline import AT,OUT,connect,guard,measure_run,ProductEvent,save_events,fixture,save_product_batch_with_retry
 for size in (1000,10000):
     guard();path=OUT/f'{size}.json';x=json.loads(path.read_text(encoding='utf8'));schema=f'collection_pipeline_{size}_v3'
     with connect(schema) as c:
@@ -20,7 +20,7 @@ for size in (1000,10000):
         row['status']='soldout';row['stock_quantity']=0;row['inventory_payload']['stockQuantity']=0
         for option in row['options_payload']:
             option['quantity']=0;option['status']='soldout'
-        _save_product_batch_with_retry(c,[row])
+        save_product_batch_with_retry(c,[row])
         save_events(c,[ProductEvent('ownerclan',peer['external_product_id'],'SYNTHETIC_FIXTURE_ONLY','soldout',AT+timedelta(days=6),AT+timedelta(days=6),'soldout',{'fixture_only':True,'first_stockout_peer':True})],request_refresh=False)
         rec=measure_run(c,schema,size,'ownerclan','incremental','supplier-first-stockout-v2',AT+timedelta(days=6,hours=1))
         after=c.execute('SELECT sample FROM scoring_supplier_samples WHERE vendor_key=%s',(vendor,)).fetchone()['sample'];after_bad=sum(z['soldout'] for z in after)

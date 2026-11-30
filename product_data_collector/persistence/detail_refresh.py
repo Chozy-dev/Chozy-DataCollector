@@ -6,6 +6,10 @@ from psycopg.types.json import Jsonb
 
 from product_data_collector.domain.product_events import utc
 
+from .product_snapshot_batch import save_product_batch
+from .snapshot_payload import snapshot_row
+from .storage_values import advisory_lock_key
+
 
 def _request_refresh(connection, platform, external_id, observed_at, scope):
     # Called only for newly inserted durable events, under the natural product lock.
@@ -57,12 +61,11 @@ def request_refreshes(connection, platform, external_ids, *, observed_at, scope)
     overlap run may conservatively request detail again without storing a stock
     event. Uses the same natural-key lock as event/product writers.
     """
-    from .postgres_storage import _lock_key
     observed_at = utc(observed_at)
-    ids = sorted(set(external_ids), key=lambda key: _lock_key(platform, key))
+    ids = sorted(set(external_ids), key=lambda key: advisory_lock_key(platform, key))
     try:
         for key in ids:
-            connection.execute("SELECT pg_advisory_xact_lock(%s)", (_lock_key(platform, key),))
+            connection.execute("SELECT pg_advisory_xact_lock(%s)", (advisory_lock_key(platform, key),))
             previous = connection.execute("SELECT refresh_requested_at FROM product_discovery_targets "
                 "WHERE platform=%s AND external_product_id=%s", (platform, key)).fetchone()
             if not previous or previous["refresh_requested_at"] is None or previous["refresh_requested_at"] < observed_at:
@@ -79,15 +82,13 @@ def complete_refresh(connection, claim, product, *, collected_at):
     A request arriving during the lease stays pending after completion. Never use
     a source event occurred_at as collected_at. Returned success is commit-confirmed.
     """
-    from .postgres_storage import _save_product_batch, _lock_key
-    from .snapshot_payload import snapshot_row
     row = snapshot_row(claim["platform"], collected_at, product)
     if row["external_product_id"] != claim["external_product_id"]:
         raise ValueError("Detail does not match claimed product")
     if row["collected_at"] < claim["refresh_requested_at"]:
         raise ValueError("Detail observation predates the claimed refresh request")
     try:
-        connection.execute("SELECT pg_advisory_xact_lock(%s)", (_lock_key(row["platform"], row["external_product_id"]),))
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", (advisory_lock_key(row["platform"], row["external_product_id"]),))
         valid = connection.execute(
             "SELECT id FROM product_discovery_targets WHERE id=%s AND lease_token=%s "
             "AND processing_version=%s AND lease_until>now() FOR UPDATE",
@@ -105,7 +106,7 @@ def complete_refresh(connection, claim, product, *, collected_at):
         ).fetchone()
         if previous and previous["last_collected_at"] == row["collected_at"] == claim["refresh_requested_at"]:
             raise ValueError("Existing equal-time state requires a newer detail observation to complete a refresh")
-        _save_product_batch(connection, [row])
+        save_product_batch(connection, [row])
         result = connection.execute(
             "UPDATE product_discovery_targets SET completed_version=%s, refresh_completed_at=%s, "
             "refresh_status=CASE WHEN requested_version=%s THEN 'completed' ELSE 'pending' END, "

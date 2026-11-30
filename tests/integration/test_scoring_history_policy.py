@@ -64,13 +64,13 @@ def test_source_price_boundary_only_recalculates_affected_product(scoring):
 @pytest.mark.parametrize('second_price,expected', [(100,0),(120,1)])
 def test_observed_price_readiness_repair(scoring, second_price, expected):
     from domeggook_API.services.parsing import parse_detail_product
-    from product_data_collector.persistence import postgres_storage as storage
+    from product_data_collector.persistence import postgres_storage as storage, product_snapshot_batch
     db = scoring
     def observe(at, price=100):
         raw = {'no': 'A', 'basis': {'status': '판매중'}, 'channel': {'supply': '1'},
                'price': {'supply': price}}
         normalized = parse_detail_product(raw, at.isoformat())
-        storage._save_product_batch_with_retry(db, [storage._snapshot_row('domeggook', at.isoformat(), normalized)])
+        product_snapshot_batch.save_product_batch_with_retry(db, [storage._snapshot_row('domeggook', at.isoformat(), normalized)])
         return db.execute("SELECT * FROM products WHERE external_product_id='A'").fetchone()
     p = observe(AT - timedelta(days=100))
     certify(db, p, 'price')
@@ -135,12 +135,12 @@ def test_policy_migration_repairs_only_affected_and_is_idempotent(db):
 @pytest.mark.parametrize('first_days,verified', [(-1,True),(-100,False)])
 def test_observed_price_still_insufficient_not_enqueued(scoring,first_days,verified):
     from domeggook_API.services.parsing import parse_detail_product
-    from product_data_collector.persistence import postgres_storage as storage
+    from product_data_collector.persistence import postgres_storage as storage, product_snapshot_batch
     db=scoring
     def observe(at):
         raw={'no':'A','basis':{'status':'판매중'},'channel':{'supply':'1'},'price':{'supply':100}}
         value=parse_detail_product(raw,at.isoformat())
-        storage._save_product_batch_with_retry(db,[storage._snapshot_row('domeggook',at.isoformat(),value)])
+        product_snapshot_batch.save_product_batch_with_retry(db,[storage._snapshot_row('domeggook',at.isoformat(),value)])
         return db.execute("SELECT * FROM products WHERE external_product_id='A'").fetchone()
     p=observe(AT+timedelta(days=first_days))
     if verified:
