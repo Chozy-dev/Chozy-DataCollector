@@ -9,6 +9,23 @@ from product_data_collector.persistence.postgres_storage import save_products_wi
 from .history_sync import collect_history, clock, failure_reason
 
 
+def _fetch_catalogue_page(client, *, first, after, seen):
+    try:
+        data = client.graphql(all_items_query(first=first, after=after))
+    except OwnerclanGraphQLError as exc:
+        if not exc.looks_like_unknown_field():
+            raise
+        data = client.graphql(all_items_query(first=first, after=after, minimal=True))
+
+    nodes, info = extract_connection_items(data, "allItems")
+    cursor = next_page_cursor(info, after, seen)
+    if cursor and not nodes:
+        raise ValueError("Empty non-terminal catalogue page")
+    if any(not node.get("key") for node in nodes):
+        raise ValueError("Catalogue item missing key")
+    return nodes, cursor
+
+
 def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=False, mode="bootstrap",
               stop=lambda: False, progress=None):
     """allItems is a live traversal, not a provider-certified atomic snapshot.
@@ -53,18 +70,9 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
                     return collection_outcome(pause_reason="shutdown")
                 if len(seen) >= 100000:
                     raise ValueError("Catalogue pagination safety ceiling reached")
-                try:
-                    data = client.graphql(all_items_query(first=config.incremental.page_size, after=state["after"]))
-                except OwnerclanGraphQLError as exc:
-                    if not exc.looks_like_unknown_field():
-                        raise
-                    data = client.graphql(all_items_query(first=config.incremental.page_size, after=state["after"], minimal=True))
-                nodes, info = extract_connection_items(data, "allItems")
-                cursor = next_page_cursor(info, state["after"], seen)
-                if cursor and not nodes:
-                    raise ValueError("Empty non-terminal catalogue page")
-                if any(not node.get("key") for node in nodes):
-                    raise ValueError("Catalogue item missing key")
+                nodes, cursor = _fetch_catalogue_page(
+                    client, first=config.incremental.page_size, after=state["after"], seen=seen
+                )
                 products = [normalize_item(node, state["startedAt"]) for node in nodes]
                 if not dry_run:
                     receipt = save_products_with_raw_samples_if_enabled(project_root=project_root,
