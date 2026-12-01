@@ -83,6 +83,8 @@ flowchart LR
 
 ### 증분과 발행
 
+점수 계산과 청크 재개는 [scoring.py](../product_data_collector/persistence/scoring.py), 홈 추천 순위 저장과 완료 발행본 조회는 [supply_publication.py](../product_data_collector/persistence/supply_publication.py)가 담당한다. 발행 트랜잭션은 호출자가 관리한다.
+
 초기 계산은 high_id와 keyset, 증분은 변경 큐·공급사 영향 큐·next_due 인덱스로 순회한다. 매일 전 상품을 다시 계산하지 않는다. 점수 저장·generation 확인 후 큐 삭제·run checkpoint는 청크 트랜잭션으로 처리한다. 기본 청크는 500, 허용 범위는 1~10000이다.
 
 가격·표시 정보만 바뀌면 해당 상품을 갱신하고 불필요한 공급사 peer 계산은 피한다. 실제 품절·재입고, 품절 근거, 공급사 소속·인증 변경과 만료는 필요한 공급사 영향 확장을 유지한다. 전체 추천 발행은 유효 집합 전체를 읽고 정렬·저장하므로 증분 계산량과 별도의 비용이다.
