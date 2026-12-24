@@ -4,6 +4,34 @@ import math
 from psycopg.types.json import Jsonb
 
 
+def validate_coupang_policy(config):
+    """Check the reviewed Partners account only, without changing other providers."""
+    from coupang_API.api.rate_limiter import PARTNERS_RPM
+
+    account = config.get("sources", {}).get("coupang", {}).get("account")
+    if not account:
+        return
+    policies = {item["api"]: item for item in config.get("budgets", []) if item["account"] == account}
+    root = policies.get("default")
+    best = policies.get("best")
+    if root is None and best is None:
+        return
+    if root is None or root.get("shared_api") is not None:
+        raise ValueError("Coupang requires a default root policy")
+    rpm = root["limits"].get("minute")
+    if type(rpm) is not int or not 1 <= rpm <= PARTNERS_RPM:
+        raise ValueError(f"Coupang default minute must be 1..{PARTNERS_RPM}")
+    if root.get("min_interval", 0) < 60 / PARTNERS_RPM:
+        raise ValueError("Coupang default min_interval must be at least 1.5 seconds")
+    if best is not None:
+        if best.get("shared_api") != "default":
+            raise ValueError("Coupang best must share default")
+        for period, maximum in root["limits"].items():
+            limit = best["limits"].get(period)
+            if type(limit) is not int or not 0 < limit < maximum:
+                raise ValueError(f"Coupang best must leave search capacity for {period}")
+
+
 def install_policies(conn, policies):
     names = set()
     for policy in policies:

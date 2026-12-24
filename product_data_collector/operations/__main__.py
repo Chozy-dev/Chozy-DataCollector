@@ -24,6 +24,9 @@ def main(argv=None):
     p.add_argument('--at',type=datetime.fromisoformat)
     a=p.parse_args(argv)
     cfg=yaml.safe_load(a.config.read_text(encoding='utf8'))
+    if a.mode == 'policy':
+        from .budget_policy import validate_coupang_policy
+        validate_coupang_policy(cfg)
     if not a.execute:
         print(json.dumps({'execute':False,'automatic_enabled':cfg.get('automatic_enabled',False),
             'slots':[(t,d.isoformat()) for t,d in slots(cfg,datetime.now(timezone.utc))]},ensure_ascii=False))

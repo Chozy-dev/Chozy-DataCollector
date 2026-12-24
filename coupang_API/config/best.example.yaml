@@ -2,5 +2,5 @@
 categories: []
 # Required: positive integers. No search API limit is assumed for bestcategories.
 max_calls: null
-requests_per_minute: null
+requests_per_minute: 40  # Local ceiling. Shared best quota must leave room for search.
 limit: 100
