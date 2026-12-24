@@ -61,17 +61,17 @@
 
 ## Chozy 내부 호출 예산
 
-Spring 직접 입력 개발 검증은 KST 자정 기준 일 예산을 쓴다. 아래 값은 분석 최대 호출량으로 10건까지 계산한 로컬 예약량이다. 실제 시도 가능량은 공급사 잔여 한도에도 제한된다.
+쿠팡 파트너스는 검색과 베스트를 합쳐 분당 최대 40회, 최소 간격 1.5초로 설정한다. 네이버 개발 검증은 KST 자정 기준 일 예산을 쓴다. 실제 시도 가능량은 공급사 잔여 한도에도 제한된다.
 
-| 호출 경로 | 계정 별칭 예시 | 예산 API | 개발용 일 상한 | 최소 간격 |
+| 호출 경로 | 계정 별칭 예시 | 예산 API | 내부 상한 | 최소 간격 |
 | --- | --- | --- | ---: | ---: |
-| 쿠팡 검색 | `coupang-main` | `default` | 20회 | 1초 |
-| 네이버 검색광고 | `naver-main` | `ad` | 10회 | 1초 |
-| HUB 검색어 트렌드 | `naver-main` | `trend` | 20회 | 1초 |
+| 쿠팡 검색·베스트 합산 | `coupang-main` | `default` | 분당 40회 | 1.5초 |
+| 네이버 검색광고 | `naver-main` | `ad` | 일 10회 | 1초 |
+| HUB 검색어 트렌드 | `naver-main` | `trend` | 일 20회 | 1초 |
 
 운영 쿠팡 검색은 `default`를 예약한다. 베스트는 `best`와 공동 `default`를 한 트랜잭션에서 예약한다. 각 기간의 베스트 상한은 공동 상한보다 작아야 하므로 베스트 수집만으로 리포트 몫을 소진할 수 없다. 네이버 HUB는 `trend`·`shopping`을 API별로 집계하고 같은 키의 `hub` 상한도 함께 예약한다. 네이버 검색광고 `ad`는 별개다. 도매매 상품 검색과 ES 상세는 `private` 예산을 공유한다. 오너클랜 `default`·`auth`는 각각 설정된 정책을 적용한다.
 
-공동 예약 함수는 KST의 고정 초·분·시간·일·월 구간과 최소 간격을 지원한다. 쿠팡 개발 예시의 일 20회·최소 1초는 시간당 10회를 보장하지 않는다. 실제 계정의 시간 한도는 확인 후 `hour`로 설정한다. 공급사가 이동 구간을 적용하면 고정 구간 경계의 연속 호출도 고려해 별도 간격을 설정한다. [공동 예약 함수](https://github.com/Chozy-dev/Chozy-DataCollector/blob/main/product_data_collector/persistence/shared_budget_schema.py)
+공동 예약 함수는 KST의 고정 초·분·시간·일·월 구간과 최소 간격을 지원한다. 쿠팡 분당 40회는 Chozy 내부 상한이다. 실제 계정의 시간 한도는 확인 후 `hour`로 설정한다. 공급사가 이동 구간을 적용하면 고정 구간 경계의 연속 호출도 고려해 별도 간격을 설정한다. [공동 예약 함수](https://github.com/Chozy-dev/Chozy-DataCollector/blob/main/product_data_collector/persistence/shared_budget_schema.py)
 
 Spring과 Collector 운영 경로 및 운영 자격증명을 사용하는 CLI·조사 도구는 같은 예산 DB와 계정 별칭을 사용한다. 수집기 운영 이미지·Compose에서는 공동 예약을 요구하며, 별도 호스트의 CLI·조사 도구에는 `COLLECTOR_REQUIRE_SHARED_BUDGET=true`와 같은 DB·계정 설정을 주입한다. 예약 거부 시 해당 HTTP 시도는 발생하지 않는다. 적용 순서는 [Collector 운영 전환](https://github.com/Chozy-dev/Chozy-DataCollector/blob/main/docs/DEPLOYMENT.md#운영-공동-호출-예산-적용)을 따른다.
 

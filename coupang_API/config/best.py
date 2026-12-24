@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from coupang_API.api.rate_limiter import PARTNERS_RPM
 from coupang_API.services.best import positive_int
 
 
@@ -22,6 +23,8 @@ class BestConfig:
                 raise ValueError("Category name required")
         for value in (self.max_calls, self.requests_per_minute, self.limit):
             positive_int(value)
+        if self.requests_per_minute > PARTNERS_RPM:
+            raise ValueError(f"requests_per_minute must be <= {PARTNERS_RPM}")
         if self.limit > 100:
             raise ValueError("limit must be <=100")
 

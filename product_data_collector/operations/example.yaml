@@ -20,4 +20,7 @@ sources:
   ownerclan: {config: ownerclan_API/config/config.yaml, account: reviewed-owner-account}
   coupang: {config: coupang_API/config/best.example.yaml, account: reviewed-coupang-account}
   naver: {config: naver_API/season.example.yaml, account: reviewed-naver-account}
+# For sources.coupang.account, merge these rows into the reviewed budgets list.
+# - {account: reviewed-coupang-account, api: default, limits: {minute: 40}, min_interval: 1.5}
+# - {account: reviewed-coupang-account, api: best, shared_api: default, limits: {minute: 30}}
 budgets: [] # {account, api, limits: {second/minute/hour/day/month: positive_integer}, min_interval, platform_integrated, shared_api}
