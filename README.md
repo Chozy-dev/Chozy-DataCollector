@@ -2,7 +2,7 @@
 
 Chozy 상품 수집·변경 이력·공급 점수·시장 스냅샷을 관리하는 Python 프로젝트다. PostgreSQL에 저장한 완료 결과를 Spring Platform이 조회한다.
 
-**LLM에게 프로젝트를 설명할 때는 [docs/CONTEXT.md](docs/CONTEXT.md) 하나만 먼저 전달한다.** 현재 구현, 미완료 기능, 다음 작업, 코드 위치가 들어 있다. 이후 작업에 필요한 코드만 추가하면 된다.
+[현재 상태와 다음 작업](docs/CONTEXT.md) · [검증 결과](docs/VALIDATION.md) · [운영 전환](docs/DEPLOYMENT.md)
 
 ## 시작
 

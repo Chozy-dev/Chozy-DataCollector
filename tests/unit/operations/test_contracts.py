@@ -30,3 +30,23 @@ def test_offline_default(capsys):
     from product_data_collector.operations.__main__ import main
     assert main(['plan','--config','product_data_collector/operations/example.yaml'])==0
     assert '"execute": false' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('reason', ['interval', 'exhausted:second', 'exhausted:day', 'blocked'])
+def test_only_short_windows_retry_before_http(monkeypatch, reason):
+    from unittest.mock import MagicMock
+    from product_data_collector.operations import budget
+
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.execute.return_value.fetchone.side_effect = [{'result': reason}, {'result': 'reserved'}]
+    sleeps = []
+    monkeypatch.setattr(budget.time, 'sleep', sleeps.append)
+    session = BudgetSession(None, lambda: conn, 'naver', 'trend')
+    if reason in ('interval', 'exhausted:second'):
+        session.reserve('trend')
+        assert sleeps == [1]
+    else:
+        with pytest.raises(BudgetStopped, match=reason):
+            session.reserve('trend')
+        assert not sleeps

@@ -1,0 +1,13 @@
+# Small local verification quotas. Do not install as production allowances.
+automatic_enabled: false
+require_platform_budget: true
+sources:
+  naver: {account: naver-main}
+  coupang: {account: coupang-main}
+budgets:
+  - {account: naver-main, api: ad, limits: {day: 10}, min_interval: 1, platform_integrated: true}
+  - {account: naver-main, api: hub, limits: {second: 1, day: 30}, min_interval: 1, platform_integrated: true}
+  - {account: naver-main, api: trend, shared_api: hub, limits: {day: 20, month: 620}, min_interval: 1, platform_integrated: true}
+  - {account: naver-main, api: shopping, shared_api: hub, limits: {day: 10, month: 310}, min_interval: 1, platform_integrated: true}
+  - {account: coupang-main, api: default, limits: {minute: 40}, min_interval: 1.5, platform_integrated: true}
+  - {account: coupang-main, api: best, shared_api: default, limits: {minute: 30}, platform_integrated: true}

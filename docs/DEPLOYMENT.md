@@ -15,7 +15,7 @@
    | 네이버 공통 | `trend`, `shopping` 각각 | `hub` | API별 월 상한. 필요하면 내부 일 상한도 설정 |
    | 네이버 공통 | `ad` | 생략 | 검색광고 내부 상한 및 간격 |
 
-   같은 명령에서 `--execute`를 빼면 DB 연결 없이 쿠팡 정책을 검사한다. `sources.coupang.account`와 일치하는 정책을 대상으로 한다. 베스트를 설정할 때는 같은 파일에 공동 정책도 포함한다. 기존에 더 낮은 한도나 다른 기간의 한도가 있다면 검토 후 유지한다.
+   같은 명령에서 `--execute`를 빼면 DB 연결 없이 쿠팡·네이버 정책을 검사한다. `sources.naver.account`에 해당하는 `ad`는 독립이어야 한다. HUB 하위 정책을 설정할 때는 같은 파일에 초당 1~50회인 상위 정책을 포함하고 각 하위 정책에 월 1~50,000회를 지정한다. 스크리닝용 `shopping` 등 필요한 정책의 존재와 DB 권한은 기동 검사에서 추가로 확인한다. 쿠팡 검사는 `sources.coupang.account`와 일치하는 정책을 대상으로 한다. 베스트를 설정할 때는 같은 파일에 공동 정책도 포함한다. 기존에 더 낮은 한도나 다른 기간의 한도가 있다면 검토 후 유지한다.
 
 3. Spring 시장 분석의 예산 접속·계정 별칭, 수집기 통합 DSN·`sources.*.account`, 독립 실행의 [공동 예산 환경 변수](RUNBOOK.md#공동-호출-예산)를 동일 정책에 맞춘다. Spring 역할에는 `api_budget_policy` 조회와 예산 함수 실행 권한이 필요하다. 공동 호출 경로를 모두 확인한 뒤 관련 정책에 `platform_integrated: true`를 설정한다.
 4. 격리 환경에서 쿠팡 검색 1회와 베스트 1회가 `default`에 합산되고, HUB 트렌드·쇼핑인사이트가 API별 월 상한과 공통 `hub`를 함께 차감하는지 확인한다. 정책 설치 전에 운영 새 코드를 활성화하면 필요한 매핑이 없는 경로가 공급사 HTTP 전에 중단된다.
@@ -79,7 +79,7 @@ execute는 사본에 기존 네 migration, `runtime_budget_guard`, `shared_api_b
 
 운영 전환은 **최종 승인 후** 다음 순서로 수행한다. 이 문서 갱신은 승인이나 운영 적용이 아니다.
 
-1. 기존 적용 절차의 직전 백업·writer/잠금·공간·ledger gate를 확인하고 기존 네 migration을 순서대로 적용한다. 이어 관리자 DSN으로 `--apply runtime_budget_guard`를 실행한다. 이 helper는 예산 데이터를 변경하지 않는다.
+1. 기존 적용 절차의 직전 백업·writer/잠금·공간·ledger gate를 확인하고 기존 네 migration을 순서대로 적용한다. 이어 관리자 DSN으로 `--apply runtime_budget_guard`를 실행한다. 이후 [공동 호출 예산 적용](#운영-공동-호출-예산-적용)에 따라 `shared_api_budget`을 적용하고 정책을 검토한다.
 2. 사본에서 검토한 권한 계획을 실제 schema/새 역할 이름/관리자에 맞춰 검토 후 한 transaction으로 적용한다. 관리자와 함수 소유자는 runtime 로그인의 상속 대상에서 제외한다. PUBLIC 회수의 다른 앱 영향과 관리자별 default privileges도 확인한다.
 3. 별도 안전한 경로로 실제 로그인 계정/비밀번호를 발급하고 runtime 역할만 부여한다. runtime/Spring DSN으로 상태·예약·완료본 조회를 확인하고 수집 설정의 관리자 DSN을 교체한다. 비밀번호는 SQL 산출물/로그에 저장하지 않는다. 새 코드 배포 전에 차단 helper가 존재해야 한다. 누락 시 BudgetSession은 예약/HTTP 전에 `runtime_budget_guard_missing`으로 중단한다. `operations policy`와 차단 해제는 관리자 DSN에서만 실행한다.
 4. 실제 Spring 연결·공동 예산·경고 확인과 수동 initial/incremental을 수행한다. 자동화 활성화는 별도 승인 사항이다. 쿠팡/네이버는 해당 객체의 권한 검토 전 실행 대상에서 제외한다.
