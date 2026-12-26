@@ -68,7 +68,7 @@ python -m product_data_collector.operations schedule --config operations.reviewe
 
 ### 공동 호출 예산
 
-`(account, api)`별 second/minute/hour/day/month 상한과 `min_interval`을 설정한다. [외부 API 호출 한도](API_USAGE.md#외부-api-호출-한도)와 [운영 적용](DEPLOYMENT.md#운영-공동-호출-예산-적용)을 따른다. HTTP 시도 전 별도 트랜잭션에서 `reserve_api_call`을 commit한다. 실패·timeout·commit 응답 불명은 사용량에 남고 재시도에는 다시 예약한다. HTTP 403/429 및 확인된 공급사 본문 호출 제한은 공통 상위 정책이 있으면 그 정책을 차단하고 중단한다.
+`(account, api)`별 second/minute/hour/day/month 상한과 `min_interval`을 설정한다. [외부 API 호출 한도](API_USAGE.md#외부-api-호출-한도)와 [운영 적용](DEPLOYMENT.md#운영-공동-호출-예산-적용)을 따른다. HTTP 시도 전 별도 트랜잭션에서 `reserve_api_call`을 커밋한다. 예약 결과가 `interval` 또는 `exhausted:second`일 때만 1초 간격으로 최대 60회 추가 예약을 시도한다. 나머지 한도 소진이나 차단은 즉시 중단한다. 실패·timeout·commit 응답 불명은 사용량에 남고 재시도에는 다시 예약한다. HTTP 403/429 및 확인된 공급사 본문 호출 제한은 공통 상위 정책이 있으면 그 정책을 차단하고 중단한다.
 
 같은 공급사 한도를 공유하는 Spring과 Collector 경로에는 같은 DB와 `(account, api)`를 설정한다. `require_platform_budget=true`는 미연동 상태를 거부한다. 모든 공유 호출 경로가 예약을 사용하는지 확인한 뒤 `platform_integrated=true`를 설정한다. 개발 검증과 운영 적용 상태는 [CONTEXT](CONTEXT.md#구현과-운영-상태)에 있다.
 

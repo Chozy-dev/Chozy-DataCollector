@@ -49,7 +49,7 @@ class BudgetSession:
                         ELSE reserve_api_call(%s,%s,%s) END AS result""",
                         (self.account, api, self.shared_required)).fetchone()['result']
                 conn.commit()
-            if result != 'interval':
+            if result not in ('interval', 'exhausted:second'):
                 break
             if attempt < 60:
                 time.sleep(1)

@@ -1,6 +1,6 @@
 # 기능별 API 호출량과 외부 한도
 
-기준일 2026-11-27. Spring의 REST 요청과 공급사에 보내는 HTTP 요청을 따로 센다. 표의 기본 호출량은 캐시가 비어 있고 재시도 없이 필요한 조회를 완료하는 경우다. Collector의 수집·점수·발행 비용은 홈 화면 요청에 다시 발생하지 않는다.
+외부 한도 조사일 2026-11-27, 로컬 정책 확인일 2026-12-26. Spring의 REST 요청과 공급사에 보내는 HTTP 요청을 따로 센다. 표의 기본 호출량은 캐시가 비어 있고 재시도 없이 필요한 조회를 완료하는 경우다. Collector의 수집·점수·발행 비용은 홈 화면 요청에 다시 발생하지 않는다.
 
 [서비스 기획설명서](references/Chozy_서비스_기획설명서.pdf) §3~7·§9~10, 양 저장소의 `docs/references/` API 명세, [Collector 설계서 §7.2](https://github.com/Chozy-dev/Chozy-DataCollector/blob/main/docs/references/Chozy_DataCollector_설계서_실측반영_20261119.md#72-기획서에-적힌-한도와-유의사항), 현재 컨트롤러·클라이언트·수집 코드를 대조했다.
 
@@ -67,7 +67,12 @@
 | --- | --- | --- | ---: | ---: |
 | 쿠팡 검색·베스트 합산 | `coupang-main` | `default` | 분당 40회 | 1.5초 |
 | 네이버 검색광고 | `naver-main` | `ad` | 일 10회 | 1초 |
-| HUB 검색어 트렌드 | `naver-main` | `trend` | 일 20회 | 1초 |
+| 쿠팡 베스트 | `coupang-main` | `best` → `default` | 분당 30회 | 상위 적용 |
+| HUB 합산 | `naver-main` | `hub` | 초 1회·일 30회 | 1초 |
+| HUB 검색어 트렌드 | `naver-main` | `trend` → `hub` | 일 20회·월 620회 | 1초 |
+| HUB 쇼핑인사이트 | `naver-main` | `shopping` → `hub` | 일 10회·월 310회 | 1초 |
+
+위 값은 [로컬 검증 설정](../product_data_collector/operations/budget.local.example.yaml)이다. 운영용으로 복사하기 전에 잔여량과 기존 정책을 검토한다. 수집기 단독 작업의 자체 예산과 공동 예산이 모두 있어야 호출할 수 있다.
 
 운영 쿠팡 검색은 `default`를 예약한다. 베스트는 `best`와 공동 `default`를 한 트랜잭션에서 예약한다. 각 기간의 베스트 상한은 공동 상한보다 작아야 하므로 베스트 수집만으로 리포트 몫을 소진할 수 없다. 네이버 HUB는 `trend`·`shopping`을 API별로 집계하고 같은 키의 `hub` 상한도 함께 예약한다. 네이버 검색광고 `ad`는 별개다. 도매매 상품 검색과 ES 상세는 `private` 예산을 공유한다. 오너클랜 `default`·`auth`는 각각 설정된 정책을 적용한다.
 

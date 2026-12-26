@@ -73,3 +73,28 @@ def install_policies(conn, policies):
           AND (parent.api IS NULL OR parent.shared_api IS NOT NULL)
         LIMIT 1""", (accounts,)).fetchone():
         raise ValueError('shared_api must name a root budget in the same account')
+
+def validate_naver_policy(config):
+    """Check HUB linkage before both offline review and installation."""
+    account = config.get("sources", {}).get("naver", {}).get("account")
+    if not account:
+        return
+    rows = [item for item in config.get("budgets", []) if item["account"] == account]
+    policies = {item["api"]: item for item in rows}
+    if len(rows) != len(policies):
+        raise ValueError("Naver budget APIs must be unique")
+    if policies.get("ad", {}).get("shared_api") is not None:
+        raise ValueError("Naver ad requires an independent policy")
+    if not policies.keys() & {"hub", "trend", "shopping"}:
+        return
+    hub = policies.get("hub", {})
+    second = hub.get("limits", {}).get("second")
+    if hub.get("shared_api") is not None or type(second) is not int or not 1 <= second <= 50:
+        raise ValueError("Naver hub requires a root policy with second in 1..50")
+    for api in ("trend", "shopping"):
+        if api not in policies:
+            continue
+        leaf = policies[api]
+        month = leaf.get("limits", {}).get("month")
+        if leaf.get("shared_api") != "hub" or type(month) is not int or not 1 <= month <= 50_000:
+            raise ValueError(f"Naver {api} requires hub and month in 1..50000")
