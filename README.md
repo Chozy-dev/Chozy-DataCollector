@@ -63,6 +63,6 @@ artifacts/              실행·조사·검증 산출물, Git 제외
 | [DEPLOYMENT](docs/DEPLOYMENT.md) | 운영 전환·DB 사본 검증·권한 배포 |
 | [VALIDATION](docs/VALIDATION.md) | 검증 명령·최신 결과·실측 조건과 한계 |
 
-저장소 작업 규칙은 [AGENTS.md](AGENTS.md)를 따른다. 처음에는 README → CONTEXT → 해당 작업의 기준 문서 순서로 읽는다.
+처음에는 README → CONTEXT → 해당 작업의 기준 문서 순서로 읽는다.
 
 수집 상태·잠금 파일과 조사 자료 관리 방법은 [RUNBOOK](docs/RUNBOOK.md#로컬-자료-정리)을 참고한다.

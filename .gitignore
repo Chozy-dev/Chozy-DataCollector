@@ -59,3 +59,16 @@ node_modules/
 /tests/tmp/
 /docs/experiments/
 /temp.md
+
+# Local instructions, credentials and backups
+/AGENTS.md
+/AGENT.md
+/.codex/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.dump
+/backups/
+*.env
