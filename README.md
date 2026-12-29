@@ -2,7 +2,7 @@
 
 Chozy 상품 수집·변경 이력·공급 점수·시장 스냅샷을 관리하는 Python 프로젝트다. PostgreSQL에 저장한 완료 결과를 Spring Platform이 조회한다.
 
-[현재 상태와 다음 작업](docs/CONTEXT.md) · [검증 결과](docs/VALIDATION.md) · [운영 전환](docs/DEPLOYMENT.md)
+**[AWS 배포 전 API 시험과 할 일](docs/NEXT_STEPS.md)** · [현재 상태](docs/CONTEXT.md) · [검증 결과](docs/VALIDATION.md) · [운영 전환](docs/DEPLOYMENT.md)
 
 ## 시작
 
@@ -24,7 +24,7 @@ python -m pytest -q
 python -m product_data_collector.operations plan --config product_data_collector/operations/example.yaml
 ```
 
-실제 수집·DB 초기화·migration·복구는 [운영 절차](docs/RUNBOOK.md), 격리 DB 테스트는 [검증](docs/VALIDATION.md)을 따른다.
+실제 수집·DB 초기화·migration·복구는 [운영 절차](docs/RUNBOOK.md), 격리 DB 테스트는 [회귀 실행 방법](docs/RUNBOOK.md#회귀-실행-방법)을 따른다.
 
 `docker compose up -d`는 PostgreSQL만 시작한다. 수집 컨테이너를 켜도 실제 API 수집은 시작하지 않으며, 수집은 운영 절차의 명시적 명령으로 실행한다.
 
@@ -54,15 +54,17 @@ artifacts/              실행·조사·검증 산출물, Git 제외
 
 | 문서 | 내용 |
 | --- | --- |
-| [CONTEXT](docs/CONTEXT.md) | 현재 구현·미완료 기능·다음 작업·코드 위치 |
+| [CONTEXT](docs/CONTEXT.md) | 현재 구현·운영 상태와 제약 |
+| [NEXT_STEPS](docs/NEXT_STEPS.md) | AWS 배포 전 순서·공급처별 완료 조건 |
+| [오너클랜 시험 설계](docs/OWNERCLAN_API_TEST_PLAN.md) | 최초 적재·일일 변경·재개 시험의 비교 조건 |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | 코드 책임·데이터 흐름·점수 산식·정합성 |
 | [API_USAGE](docs/API_USAGE.md) | Collector 배치 호출 수, 외부 한도, 공동 예산 |
 | [API_CONTRACTS](docs/API_CONTRACTS.md) | 필드 매핑·응답 제약 |
 | [DATABASE](docs/DATABASE.md) | 테이블·조회·migration·백필 |
 | [RUNBOOK](docs/RUNBOOK.md) | 설정·실행·중단·재개와 측정 절차 |
 | [DEPLOYMENT](docs/DEPLOYMENT.md) | 운영 전환·DB 사본 검증·권한 배포 |
-| [VALIDATION](docs/VALIDATION.md) | 검증 명령·최신 결과·실측 조건과 한계 |
+| [VALIDATION](docs/VALIDATION.md) | 최신 결과·실측 조건과 한계·근거 파일 위치 |
 
-처음에는 README → CONTEXT → 해당 작업의 기준 문서 순서로 읽는다.
+처음에는 README → CONTEXT → NEXT_STEPS → 해당 작업의 기준 문서 순서로 읽는다.
 
 수집 상태·잠금 파일과 조사 자료 관리 방법은 [RUNBOOK](docs/RUNBOOK.md#로컬-자료-정리)을 참고한다.

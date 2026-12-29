@@ -1,6 +1,6 @@
 # 테스트와 실측 결과
 
-현재 진척은 [CONTEXT](CONTEXT.md), 실행·중단·재개는 [RUNBOOK](RUNBOOK.md), 데이터 의미는 [ARCHITECTURE](ARCHITECTURE.md)와 [API_CONTRACTS](API_CONTRACTS.md)가 기준이다. 여기에서 회귀 실행 방법과 결과 문서를 확인한다. 아래 수치는 실측과 조건부 환산을 구분한다.
+현재 진척은 [CONTEXT](CONTEXT.md), 실행·중단·재개는 [RUNBOOK](RUNBOOK.md), 데이터 의미는 [ARCHITECTURE](ARCHITECTURE.md)와 [API_CONTRACTS](API_CONTRACTS.md)가 기준이다. 주제별 기록에서는 실측값과 표본으로 환산한 예상 시간을 구분한다.
 
 ## 현재 검증 결과
 
@@ -8,32 +8,24 @@
 
 [실제 API 표본과 미해결 사항](validation/SUPPLIER_COLLECTION.md#배포-전-실제-api-표본)을 먼저 확인한다. 이번 표본은 별도 DB에 저장했고 기존 상품·발행본과 운영 설정은 바꾸지 않았다. 로컬 공동 예산 DB에는 [개발 정책](API_USAGE.md#chozy-내부-호출-예산)을 반영했다.
 
-- [공급처 수집 검증](validation/SUPPLIER_COLLECTION.md) — 오너클랜·도매매 호출량과 지연, 표본 수집, 쿠팡 베스트 실데이터.
+- [공급처 수집 검증](validation/SUPPLIER_COLLECTION.md) — 최근 실호출, 두 공급처 비교, 도매매 동기화와 쿠팡 베스트 실데이터.
 - [오너클랜 실험 기록](validation/OWNERCLAN_EXPERIMENTS.md) — 최초 조회 및 페이지·RPM·동시성·접속 환경 비교.
 - [PostgreSQL·점수·발행 검증](validation/DATABASE_AND_SCORING.md) — 실패·재개와 발행 안전성, 복원·권한 검증, 규모별 성능.
-- [옵션 일괄 저장과 병렬 조회 검증](validation/SUPPLIER_COLLECTION.md#오너클랜-최초-적재-옵션-일괄-저장과-병렬-조회-검증) — 저장 방식과 구간 분할의 성능 비교.
+- [오너클랜 최초 적재](validation/OWNERCLAN_INITIAL.md) — 옵션 일괄 저장, 페이지 크기, 조회·저장 겹치기와 구간 분할.
+- [오너클랜 일일 갱신](validation/OWNERCLAN_DAILY.md) — 고유 변경량, 상세 묶음·미반환·재시도, 완료 시간 환산의 한계.
 
-## 회귀 실행 방법
+<a name="회귀-실행-방법"></a>
+<a name="격리-postgresql-검증"></a>
 
-```powershell
-python -m pip install -r requirements-dev.txt
-python -m pytest -q --junitxml=artifacts/validation/unit.xml
-python -m pytest tests/integration -q --junitxml=artifacts/validation/integration.xml
-git diff --check
-```
+[회귀 실행 방법](RUNBOOK.md#회귀-실행-방법) · [격리 PostgreSQL 준비](RUNBOOK.md#격리-postgresql-검증) · [실제 API 시험 순서](NEXT_STEPS.md)
 
-기본 pytest는 외부 API·DB 없는 단위 테스트만 수집한다. 통합 테스트는 명시적 `COLLECTOR_TEST_POSTGRES_DSN`이 필요하며 host=`127.0.0.1`, dbname=`collector_stage1_test`만 허용한다. fixture는 UUID schema만 생성·삭제하고 `.env`를 읽지 않는다. API probe는 pytest에 포함하지 않으며 `--dry-run`을 오프라인 검증으로 간주하지 않는다. 캐시는 `artifacts/validation/pytest-cache/`다.
+## 이전 회귀 결과
 
-### 격리 PostgreSQL 검증
+- 야간 측정 실행기 회귀에서 오프라인 단위 **587개**, 격리 PostgreSQL 16 통합 **259개**가 통과했다. 모의 공급처로 도매매 최초·일일 수집→점수→홈 발행, 완료 ID 재실행의 호출 생략, 오너클랜 상세 타임아웃 후 다음 묶음 저장과 대기 묶음 재개를 확인했다. 실제 야간 실행과 Spring HTTP 조회는 대상 환경에서 검증한다. [야간 실행 명령](runbooks/MEASUREMENTS.md#야간-수집점수홈-반영-측정)
 
-```powershell
-docker run --name chozy-collector-test --publish 127.0.0.1:55439:5432 --env POSTGRES_DB=collector_stage1_test --env POSTGRES_PASSWORD=collector_test_only --detach postgres:16
-docker exec chozy-collector-test pg_isready -U postgres -d collector_stage1_test
-$env:COLLECTOR_TEST_POSTGRES_DSN='host=127.0.0.1 port=55439 dbname=collector_stage1_test user=postgres password=collector_test_only'
-python -m pytest tests/integration -q
-```
+- 2026-11-27 공동 예산 브랜치에서 오프라인 단위 회귀 **579 passed**, 격리 Docker PostgreSQL 16의 통합 운영 검증 **30 passed**. 시간 한도, 쿠팡 리포트 몫과 본문 403의 공동 차단, HUB 동시 예약, 기존 기록·함수 권한 보존, 독립 경로의 HTTP 전 예약을 확인했다. [회귀 실행 방법](RUNBOOK.md#회귀-실행-방법)
 
-위 값은 폐기용 자격값이다. 기존 이름·포트 충돌 시 기존 자원을 재사용하지 않는다. 준비 완료 후 실행하고 종료 시 이번 전용 컨테이너와 연결된 volume만 식별해 제거한다. 운영 DB를 검증 대상으로 사용하지 않는다.
+2026-11-26 PostgreSQL 저장 모듈 분리 후 오프라인 단위 회귀 **579 passed**(12.51초), 격리 WSL의 Python 3.12·PostgreSQL 16.15 통합 회귀 **252 passed**(71.36초)다. 기존 상품 저장·이력, 재개·발행 및 쿠팡 완료 발행본 내보내기를 검증했다. 통합 실행과 migration의 오프라인 계획도 확인했다. 최신 JUnit은 `artifacts/validation/unit.xml`, `integration.xml`이다. [회귀 실행 방법](RUNBOOK.md#회귀-실행-방법)
 
 ## 근거 색인과 복구 위치
 
@@ -43,7 +35,7 @@ python -m pytest tests/integration -q
 
 | 조사 | 보존 근거 |
 | --- | --- |
-| 일일 변경량 | `daily-change-2026-11-20/owner-history-followup/analysis.json`: 2026-11-19고유 변경 상품 104,251개·중복 제거 사건 153,614개. 전체 분모 미확인으로 변경률 산출 불가 |
+| 일일 변경량 | `daily-change-2026-11-20/owner-history-followup/analysis.json`: 2026-11-19 고유 변경 상품 104,251개·중복 제거 사건 153,614개. 전체 분모 미확인으로 변경률 산출 불가 |
 | 과거 상세 1만 | `owner-items-batch-20261120-130311/analysis.json`, 원본은 외부 retained-originals |
 | API/query/누락/Session | `ownerclan-query-comparison/`의 plan, small/batch/missing/session 측정·analysis·code-history-audit |
 | 공식 호출 정책 | `ownerclan-api-policy/sources.json`, rate/detail-measurement, analysis. PDF 원본 [Seller API 매뉴얼](references/OwnerclanAPI_Seller_Manual.pdf) |

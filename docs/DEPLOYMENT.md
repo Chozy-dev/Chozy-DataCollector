@@ -1,6 +1,6 @@
 # Collector 운영 전환
 
-수집 실행과 재개는 [RUNBOOK](RUNBOOK.md)을 따른다.
+배포 전 시험의 우선순위는 [다음 할 일](NEXT_STEPS.md), 수집 실행과 재개는 [RUNBOOK](RUNBOOK.md)을 따른다.
 
 ## 운영 공동 호출 예산 적용
 
