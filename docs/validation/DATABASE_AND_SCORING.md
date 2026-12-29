@@ -73,11 +73,4 @@
 4. INSERT/완료UPDATE/commit, 실제 INSERT BUFFERS/WAL·checkpoint·temp I/O·락/청크 지연·peakRAM·복제 지연·autovacuum·동시 Spring p95를 기록한다. 전체 집합/동점 순위/payload 해시·미완료 차단·이전 완료본·commit 유실 재개를 확인한다.
 5. 용량 예산은 `상시 상품/옵션/90일 이벤트·이력/점수 + 보관 배치 수×실측 배치 + 동시 신규 배치 + peak WAL/복제 지연 + temp + 백업/복원 공간 + 합의된 안전 여유`. 각 heap/TOAST/인덱스를 직접 측정하며 보관 정책 없이는 용량 승인도 보류한다. 선형 환산만으로 운영 가능 판정을 내리지 않는다.
 
-성능 재현 도구는 `scripts.benchmarks.pipeline/scoring/verify_scoring/operations/publication/publication_profile/publication_costs/publication_conflicts`다. 기본 plan과 guard를 먼저 확인한다. pipeline 계열은 localhost55449·label `chozy.collector-benchmark=true`·C: 여유30GiB·RAM4GiB·DockerFS10GiB·volume4GiB·1500초를 검사한다. 기존 50,000 확대는 예상1200초 gate에서 거부됐다. 전용 서버 예시는 아래이며 재실행은 새 서버/DB, 과거 집계를 외부 보존한 후 수행한다.
-
-```powershell
-docker run --name chozy-publication-profile --label chozy.collector-benchmark=true --cpus 2 --memory 2g --publish 127.0.0.1:55449:5432 --env POSTGRES_DB=collector_stage1_test --env POSTGRES_PASSWORD=collector_benchmark_only --detach postgres:16 -c shared_buffers=256MB -c work_mem=8MB -c max_wal_size=512MB -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on
-python -m scripts.benchmarks.publication_profile
-```
-
-실행은 승인된 범위에서 `--execute`를 추가한다. publication_profile은 새 schema만 사용하며, operations/publication은 각각의 전용 container명과 1,000개 fixture를 전제로 한다. 원래 재현 조건은 집계/provenance와 대조한다.
+[성능 재현 도구와 격리 DB 조건](../runbooks/MEASUREMENTS.md#격리-db-점수와-발행-성능-재현)

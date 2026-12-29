@@ -108,7 +108,7 @@ retry는 같은 scope·기준시각을 유지한다. supersede는 기존 실패 
 
 ### 오너클랜 호출 속도와 오류 후 재개
 
-제공처 안내는 [API_USAGE](API_USAGE.md#외부-api-호출-한도), 시도·확보 수는 [VALIDATION](validation/SUPPLIER_COLLECTION.md#오너클랜-호출-정책과-하루-1만-상품-조사)에 있다. 아래 수치는 내부 운영 권고로, 배포 전 계정 상태와 함께 검토한다.
+제공처 안내는 [API_USAGE](API_USAGE.md#외부-api-호출-한도), 시도·확보 수는 [VALIDATION](validation/OWNERCLAN_DAILY.md#오너클랜-호출-정책과-하루-1만-상품-조사)에 있다. 아래 수치는 내부 운영 권고로, 배포 전 계정 상태와 함께 검토한다.
 
 - 회복 확인은 계정 합산30RPM 이하, 정상 확인 후 권고60RPM(worker1·최대100개). 120RPM은 공동사용/정상응답을 확인한 뒤 별도 지속 검증할 후보일 뿐이다. 응답이 느리면 시작 간격을 응답 뒤 추가로 매번 더하지 않는다.
 - RPM을 올리기 전에 워커 1개로 실제 목록·이력·상세가 연속 완료되는지 확인한다. [최근 회복 실측](validation/SUPPLIER_COLLECTION.md#공급처-api-속도와-오류-후-회복-실측)
@@ -155,6 +155,28 @@ live_e2e는 실제 변경 피드 앞부분의 약 5,000개 key 표본을 대상�
 2. 최초 적재·신규 발견·복구와 일일 동기화 모두 Private 검색과 `getItemViewES` 권한을 사용한다. Open 카테고리 체크포인트에서 전환할 때는 Private 첫 페이지부터 읽는다. 첫 통합 일일 동기화는 Private bootstrap의 `startedAt`부터 변경분을 읽는다. Private bootstrap 상태가 없으면 `initial_start`를 사용한다. 독립 CLI는 `--state-dir`과 두 API가 공유하는 운영 예산 `--private-daily-budget`, `--private-rpm`을 받는다. 첫 독립 `sync`에는 시간대 오프셋이 포함된 `--start`와 `--provider-timezone`을 지정한다.
 3. 미완료 실행은 같은 `sync.json`으로 잇는다. 기존 범위·시간대·페이지 크기를 유지하고 독립 CLI 재개에는 `--start`·`--end`를 생략한다. 마지막 완료 범위와 상세 저장 결과를 함께 확인한다. 별도 장애 구간이나 검색에서 빠진 종료·채널 이탈·삭제는 원본 신호와 필요 시 별도 복구 조회로 확인한다.
 
+## 회귀 실행 방법
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest -q --junitxml=artifacts/validation/unit.xml
+python -m pytest tests/integration -q --junitxml=artifacts/validation/integration.xml
+git diff --check
+```
+
+기본 pytest는 외부 API·DB 없는 단위 테스트만 수집한다. 통합 테스트는 명시적 `COLLECTOR_TEST_POSTGRES_DSN`이 필요하며 host=`127.0.0.1`, dbname=`collector_stage1_test`만 허용한다. fixture는 UUID schema만 생성·삭제하고 `.env`를 읽지 않는다. API probe는 pytest에 포함하지 않으며 `--dry-run`을 오프라인 검증으로 간주하지 않는다. 캐시는 `artifacts/validation/pytest-cache/`다.
+
+### 격리 PostgreSQL 검증
+
+```powershell
+docker run --name chozy-collector-test --publish 127.0.0.1:55439:5432 --env POSTGRES_DB=collector_stage1_test --env POSTGRES_PASSWORD=collector_test_only --detach postgres:16
+docker exec chozy-collector-test pg_isready -U postgres -d collector_stage1_test
+$env:COLLECTOR_TEST_POSTGRES_DSN='host=127.0.0.1 port=55439 dbname=collector_stage1_test user=postgres password=collector_test_only'
+python -m pytest tests/integration -q
+```
+
+위 값은 폐기용 자격값이다. 기존 이름·포트 충돌 시 기존 자원을 재사용하지 않는다. 준비 완료 후 실행하고 종료 시 이번 전용 컨테이너와 연결된 volume만 식별해 제거한다. 운영 DB를 검증 대상으로 사용하지 않는다.
+
 ## 개발 도구와 배포
 
 | 경로 | 용도 |
@@ -163,7 +185,7 @@ live_e2e는 실제 변경 피드 앞부분의 약 5,000개 key 표본을 대상�
 | `scripts/check_postgres.py` | 로컬 DB 확인·공통 초기화 |
 | `scripts/export_product_lookup.py` | 오너클랜·도매매 상품과 최신 완료 쿠팡 베스트 발행본을 CSV·JSONL로 내보내기 |
 | `scripts/probes/` | 실제 API·변경 피드·묶음 상세 조사. 실행 전 각 --help와 호출 범위를 확인 |
-| `scripts/benchmarks/` | 전용 PostgreSQL 합성 부하·전후 비교. [검증 절차](VALIDATION.md) 참조 |
+| `scripts/benchmarks/` | 전용 PostgreSQL 합성 부하·전후 비교. [검증 절차](runbooks/MEASUREMENTS.md#격리-db-점수와-발행-성능-재현) 참조 |
 
 응답 형식 확인용 상품 예시는 artifacts/samples/에 제공처별 최대 5개만 보관한다. 고정 카테고리 조사 도구의 기본도 5개 카테고리×상품 1개다. 과거 대량 조사를 재현할 때는 외부 백업을 작업 디렉터리에 복원하고, 이력·집계 도구에는 --input-dir, 1만 상품 묶음 실측 도구에는 --source로 원본을 지정한다. 소량 예시를 전체 피드·성능 검증의 입력으로 사용하지 않는다.
 

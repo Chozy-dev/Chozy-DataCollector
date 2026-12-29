@@ -72,3 +72,25 @@ Spring이 별도 호스트에 있으면 `--home-url`에 해당 주소를 준다.
 두 공급처는 따로 진행하고 점수·발행은 기존 DB 잠금에 맞춰 직렬로 실행한다. 도매매 검색·상세는 합산 100 RPM을 사용한다. 오너클랜은 표본과 같은 API별 속도 설정과 60초 재시도 간격을 적용한다. 공유 예산이 더 낮으면 그 제한이 적용된다. 도매매의 일시적 HTTP 오류 확인은 90초와 15분이고, 상세 누락을 한 번 보완한 뒤 전체 상세가 확인된 페이지까지 체크포인트를 남긴다. 오너클랜의 실패한 상세는 버전별 재시도 대기열에 남기고 다른 준비된 묶음을 진행한다. 공급사가 더 긴 `Retry-After`를 명시하면 그 시각을 따른다. 403·429 또는 본문의 명시적인 제한은 기존 공동 예산 차단을 유지하며, 원인이 해소되고 운영자가 정책 차단을 해제한 뒤 같은 명령으로 재개한다. Chozy 내부 기간 예산 소진은 해당 구간 경계까지 기다린다.
 
 `artifacts/measurements/supplier-nightly/<run-id>/`의 공급처별 JSON은 확정 처리 건수, HTTP 시도, 단계별 활동·재시도 대기 시간, 확인된 전체 건수가 있는 구간의 ETA를 담는다. 추정은 관측 처리량을 바탕으로 하며 변동이 큰 API·장기 중단·미측정 점수나 발행 단계에 전체 소요 시간을 부여하지 않는다. 도매매의 대상 건수는 첫 검색 응답의 `totalCount`다. [도매매 공식 명세](https://openapi.domeggook.com/ko/articles/상품정보-동기화-6b5f900f)
+
+## 격리 DB 점수와 발행 성능 재현
+
+성능 재현 도구는 `scripts.benchmarks.pipeline/scoring/verify_scoring/operations/publication/publication_profile/publication_costs/publication_conflicts`다. 기본 plan과 guard를 먼저 확인한다. pipeline 계열은 localhost55449·label `chozy.collector-benchmark=true`·C: 여유30GiB·RAM4GiB·DockerFS10GiB·volume4GiB·1500초를 검사한다. 기존 50,000 확대는 예상1200초 gate에서 거부됐다. 전용 서버 예시는 아래이며 재실행은 새 서버/DB, 과거 집계를 외부 보존한 후 수행한다.
+
+```powershell
+docker run --name chozy-publication-profile --label chozy.collector-benchmark=true --cpus 2 --memory 2g --publish 127.0.0.1:55449:5432 --env POSTGRES_DB=collector_stage1_test --env POSTGRES_PASSWORD=collector_benchmark_only --detach postgres:16 -c shared_buffers=256MB -c work_mem=8MB -c max_wal_size=512MB -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on
+python -m scripts.benchmarks.publication_profile
+```
+
+실행은 승인된 범위에서 `--execute`를 추가한다. publication_profile은 새 schema만 사용하며, operations/publication은 각각의 전용 container명과 1,000개 fixture를 전제로 한다. 원래 재현 조건은 집계/provenance와 대조한다.
+
+## 시험 결과 기록 방법
+
+[최초 적재](../validation/OWNERCLAN_INITIAL.md)와 [일일 갱신](../validation/OWNERCLAN_DAILY.md)은 별도 기록한다. 두 공급처 비교는 [공통 실측](../validation/SUPPLIER_COLLECTION.md), DB와 추천 발행 비용은 [점수·발행 검증](../validation/DATABASE_AND_SCORING.md)에 둔다.
+
+| 기록 항목 | 측정 기준 |
+| --- | --- |
+| 재현 조건 | 날짜·시간대, 실행 ID, 커밋, 호스트·DB 사양, 대상 기간, 페이지 및 묶음 크기, 워커 수, 호출 상한 |
+| 처리량 | 재시도와 대기를 포함한 경과 시간, 고유 커밋 수, API 응답 p95, DB 저장 시간, 오류·미반환·중복 수 |
+| 완료 여부 | 전체 또는 표본, 종료 사유, 마지막 체크포인트, 미완료 상세, 발행 ID와 완료 시각, 이전 발행본 유지 여부 |
+| 판단 | 실제 완료 시간과 조건부 환산을 구분하고 채택·보류 사유와 비밀값을 제외한 근거 파일 위치 기록 |
