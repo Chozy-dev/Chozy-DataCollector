@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from scripts.benchmarks.publication_profile import TimedConnection
 from product_data_collector.persistence import scoring
 from product_data_collector.persistence.supply_scoring_schema import DDL
@@ -110,7 +111,7 @@ def run():
                     print(json.dumps({k: rec[k] for k in ('rows','case','repeat','insert_seconds','commit_seconds','wal_bytes')}), flush=True)
                     c.execute('DROP TABLE cost_items')
                     c.commit()
-            # The unchanged real publication path, including completion and retry no-op.
+            # The bounded real publication path, including completion and retry no-op.
             state = c.execute('SELECT * FROM scoring_runs WHERE run_id=%s', (rid,)).fetchone()
             meter = TimedConnection(c)
             start = time.perf_counter()
@@ -120,7 +121,7 @@ def run():
             scoring.publish(c, state)
             c.commit()
             n = c.execute('SELECT count(*) AS n FROM supply_home_items').fetchone()['n']
-            assert n == size
+            assert n == min(size, HOME_LIMIT)
             result.setdefault('real_publish', []).append(dict(rows=size, seconds=wall, retry_rows=n, calls=meter.calls))
             c.commit()
         result['resources_after'] = b.guard()

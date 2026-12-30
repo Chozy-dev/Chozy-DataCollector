@@ -1,0 +1,88 @@
+name: Seoul staging
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: collector_stage1_test
+          POSTGRES_PASSWORD: disposable
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt && python -m pip check
+      - run: python -m pytest -q
+      - run: python -m pytest tests/integration -q
+        env:
+          COLLECTOR_TEST_POSTGRES_DSN: postgresql://postgres:disposable@127.0.0.1:5432/collector_stage1_test
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          platforms: arm64
+      - run: docker build --platform linux/arm64 -f Dockerfile.operations -t candidate .
+      - run: |
+          docker run --rm --platform linux/arm64 --network none candidate | grep -F '"automatic_enabled": false'
+      - if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        run: docker save candidate | gzip > candidate.tar.gz
+      - if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate
+          path: candidate.tar.gz
+          retention-days: 1
+  release:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: chozy-staging-collector
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate
+      - run: docker load -i candidate.tar.gz
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.CHOZY_STAGING_ROLE }}
+          aws-region: ap-northeast-2
+      - name: Publish and install immutable image
+        env:
+          INSTANCE: ${{ vars.CHOZY_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+          repo=chozy-staging-collector
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.ap-northeast-2.amazonaws.com"
+          tag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws ecr get-login-password | docker login -u AWS --password-stdin "$registry"
+          docker tag candidate "$registry/$repo:$tag"
+          docker push "$registry/$repo:$tag"
+          digest=$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          id=$(aws ssm send-command --document-name "$repo" --instance-ids "$INSTANCE" --parameters "digest=$digest" --query Command.CommandId --output text)
+          for _ in {1..90}; do
+            sleep 5
+            state=$(aws ssm get-command-invocation --instance-id "$INSTANCE" --command-id "$id" --query Status --output text)
+            case "$state" in
+              Success) echo "$repo $digest"; exit 0 ;;
+              Pending|InProgress|Delayed) continue ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1

@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from scripts.migration_preflight import query as audit_query
 from scripts.probes.ownerclan_query_comparison import MeasuredSession, StopProbe, assess
 from scripts.probes.ownerclan_session_probe import FrozenToken
@@ -203,9 +204,9 @@ def run():
                 result['processed'] = state['processed']
                 result['scored'] = c.execute("SELECT count(*) AS n,count(*) FILTER(WHERE reliability IS NULL) AS null_reliability FROM product_supply_scores").fetchone()
                 result['batch'] = c.execute('SELECT batch_id,item_count FROM supply_home_published').fetchone()
-                result['rank_payload_differences'] = c.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores WHERE platform='ownerclan' AND home IS NOT NULL AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1','supply_v2'))
+                result['rank_payload_differences'] = c.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores WHERE platform='ownerclan' AND home IS NOT NULL AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1','supply_v2') ORDER BY home DESC,product_id LIMIT %s)
                   SELECT count(*) AS n FROM expected e FULL JOIN supply_home_items i USING(product_id)
-                  WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""", (as_of,)).fetchone()['n']
+                  WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""", (as_of, HOME_LIMIT)).fetchone()['n']
                 assert result['rank_payload_differences'] == 0
                 t = time.perf_counter()
                 home = c.execute("SELECT read_supply_home('OWNERCLAN',10) AS home").fetchone()['home']

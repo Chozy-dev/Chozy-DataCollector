@@ -14,6 +14,7 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from product_data_collector.operations.fence import certify_collection
 from product_data_collector.persistence import scoring
 
@@ -74,8 +75,8 @@ def run(dump):
         result['processed'] = state['processed']
         result['scores'] = target.execute('SELECT count(*) AS n,count(*) FILTER(WHERE reliability IS NULL) AS null_reliability,count(*) FILTER(WHERE stability IS NULL) AS null_stability FROM product_supply_scores').fetchone()
         result['batch'] = target.execute('SELECT batch_id,item_count FROM supply_home_published').fetchone()
-        result['rank_payload_differences'] = target.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores WHERE home IS NOT NULL AND (payload->>'eligible')::boolean)
-            SELECT count(*) AS n FROM expected e FULL JOIN supply_home_items i USING(product_id) WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""").fetchone()['n']
+        result['rank_payload_differences'] = target.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores WHERE home IS NOT NULL AND (payload->>'eligible')::boolean ORDER BY home DESC,product_id LIMIT %s)
+            SELECT count(*) AS n FROM expected e FULL JOIN supply_home_items i USING(product_id) WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""", (HOME_LIMIT,)).fetchone()['n']
         assert result['rank_payload_differences']==0
         t = time.perf_counter()
         result['home_items'] = len(target.execute("SELECT read_supply_home('OWNERCLAN',10) AS home").fetchone()['home']['items'])

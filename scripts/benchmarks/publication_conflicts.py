@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from scripts.benchmarks.publication_profile import TimedConnection
 from product_data_collector.persistence import scoring
 
@@ -87,7 +88,7 @@ def verify_publish():
                   greatest(0,least(100,500000%%101)-product_id%%101)+(product_id-1)/101+1 OR
                 payload IS DISTINCT FROM (%s::jsonb || jsonb_build_object('productId',product_id,'score',product_id%%101)))
                 AS mismatches FROM supply_home_items""", (b.Jsonb(payload),)).fetchone()
-            assert valid == {'n':500000,'mismatches':0}, valid
+            assert valid == {'n':HOME_LIMIT,'mismatches':0}, valid
             c.commit()
             record = dict(repeat=repeat,seconds_including_commit=seconds,integrity_after_retry=valid,calls=meter.calls)
             result['adopted_publish'].append(record)
