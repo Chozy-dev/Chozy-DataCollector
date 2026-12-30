@@ -2,6 +2,7 @@
 import json,time
 from pathlib import Path
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from product_data_collector.persistence.scoring import publish
 
 def run():
@@ -25,7 +26,7 @@ def run():
             c.execute('ANALYZE product_supply_scores');c.commit()
             for memory in ('8MB','64MB'):
                 c.execute('SET work_mem TO '+"'"+memory+"'")
-                plan=c.execute("EXPLAIN (ANALYZE,BUFFERS,SETTINGS,FORMAT JSON) SELECT row_number() OVER(ORDER BY home DESC,product_id),product_id,payload FROM product_supply_scores WHERE platform='ownerclan' AND home IS NOT NULL AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1','supply_v2')",(template['as_of'],)).fetchone()
+                plan=c.execute("EXPLAIN (ANALYZE,BUFFERS,SETTINGS,FORMAT JSON) SELECT row_number() OVER(ORDER BY home DESC,product_id),product_id,payload FROM product_supply_scores WHERE platform='ownerclan' AND home IS NOT NULL AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1','supply_v2') ORDER BY home DESC,product_id LIMIT %s",(template['as_of'], HOME_LIMIT)).fetchone()
                 rid=f'capacity-{size}-{memory}'
                 c.execute("INSERT INTO scoring_runs(run_id,mode,platform,as_of,high_id,formula_version,scanned) VALUES(%s,'initial','ownerclan',%s,%s,'supply_v2',true)",(rid,template['as_of'],size))
                 c.commit()
@@ -36,7 +37,7 @@ def run():
                 valid=c.execute('''SELECT count(*) AS n,min(rank) AS lo,max(rank) AS hi,
                     count(*) FILTER(WHERE (payload->>'productId')::bigint<>product_id) AS mismatches
                     FROM supply_home_items WHERE batch_id=%s''',(rid,)).fetchone()
-                assert valid=={'n':size,'lo':1,'hi':size,'mismatches':0}
+                assert valid=={'n':HOME_LIMIT,'lo':1,'hi':HOME_LIMIT,'mismatches':0}
                 c.commit()
                 results.append({'rows':size,'work_mem':memory,'seconds_including_commit':seconds,'wal_bytes':int(wal),'sort_plan':plan,'integrity':valid})
                 print(json.dumps({k:v for k,v in results[-1].items() if k!='sort_plan'}),flush=True)

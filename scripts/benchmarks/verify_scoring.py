@@ -3,6 +3,7 @@ import argparse, importlib.util, json
 from pathlib import Path
 from datetime import timedelta
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 p=argparse.ArgumentParser();p.add_argument('--size',type=int,choices=[1000,10000],required=True);a=p.parse_args()
 b.CONTAINER='chozy-scoring-optimization-benchmark'
 report={'size':a.size,'snapshot_comparison':{}}
@@ -11,7 +12,7 @@ with b.connect() as c:
         snapshots=[]
         for variant in ['before','after']:
             payload='payload' if tag.startswith('initial-') else "payload-'asOf'-'observedAt'"
-            rows=c.execute(f"SELECT rank,product_id,{payload} payload FROM scoring_{variant}_{a.size}_v3.supply_home_items WHERE batch_id=%s ORDER BY rank",(tag,)).fetchall()
+            rows=c.execute(f"SELECT rank,product_id,{payload} payload FROM scoring_{variant}_{a.size}_v3.supply_home_items WHERE batch_id=%s ORDER BY rank LIMIT %s",(tag, HOME_LIMIT)).fetchall()
             snapshots.append(rows)
         assert snapshots[0]==snapshots[1],tag
         report['snapshot_comparison'][tag]={'equal':True,'rows':len(snapshots[0]),'excluded_metadata':[] if tag.startswith('initial-') else ['asOf','observedAt']}
@@ -57,7 +58,7 @@ with b.connect() as c:
     for tag in ['supplier-first-stockout-v2','pure-price-domeggook','pure-price-ownerclan']:
         snapshots=[]
         for variant in ['before','after']:
-            snapshots.append(c.execute(f"SELECT rank,product_id,payload-'asOf'-'observedAt' payload FROM scoring_{variant}_{a.size}_v3.supply_home_items WHERE batch_id=%s ORDER BY rank",(tag,)).fetchall())
+            snapshots.append(c.execute(f"SELECT rank,product_id,payload-'asOf'-'observedAt' payload FROM scoring_{variant}_{a.size}_v3.supply_home_items WHERE batch_id=%s ORDER BY rank LIMIT %s",(tag, HOME_LIMIT)).fetchall())
         assert snapshots[0]==snapshots[1],tag
         report['snapshot_comparison'][tag]={'equal':True,'rows':len(snapshots[0]),'excluded_metadata':['asOf','observedAt']}
 Path(f'artifacts/experiments/scoring-optimization-benchmark/{a.size}-business-comparison.json').write_text(json.dumps(report,indent=2),encoding='utf8')

@@ -53,7 +53,15 @@
 
 순위/집합/업무 payload 동일(증분 미변경 상품 asOf/observedAt 보존 차이 제외), DB 증가 +5.0%, Python RSS 표본 +5.8%. 단회 결과이며 모든 자원 지표가 개선된 것은 아니다. 근거는 `collection-pipeline-benchmark/`, `scoring-optimization-benchmark/`이고 before에는 보존된 `baseline_scoring.py`가 필요하다. provenance의 과거 경로는 `artifacts/validation/purpose-names.json`과 대조한다.
 
+### 홈 추천 저장 상한
+
+2026-12-30 · 격리 PostgreSQL 16에서 59b021a와 수정한 `publish()`를 같은 합성 점수 10만 건으로 비교했다. 오너클랜 단일 소싱처, 전부 유효, 점수는 ID를 101로 나눈 나머지이며 이름은 `fixture`를 60회 반복했다. 같은 인덱스와 발행 FK를 둔 빈 테이블에 각각 한 번 발행했다. `pg_total_relation_size('supply_home_items')`는 100,000행 65,855,488바이트에서 1,000행 720,896바이트로 줄었다. 상위 1,000건의 ID·순위·payload 차이는 0건이었다. 원본·옵션·이력·점수·백업은 측정에서 제외했다. 이 비율로 전체 DB 용량이나 AWS 요금을 환산하지 않는다.
+
+`test_publication_atomicity.py`에서 판매 불가 1건과 유효 동점 1,001건을 계산했다. Python과 SQL 조회 모두 전체 순위의 앞 1,000건과 일치했다. 1,001위 상품 한 건만 재계산한 뒤 1위 진입과 이전 발행본의 1,000위 보존을 확인했다. 실상품 분포, 1,500만 건에서의 읽기 비용과 배포 환경은 미검증이다.
+
 ### 발행 쓰기 비용의 반복 비교
+
+아래는 상한 적용 전 전체 발행 기록이다. 비용 비교용 전체 INSERT 실험은 그대로 유지하고 현재 `publish()` 검증은 상위 1,000건을 기준으로 한다.
 
 **채택한 변경은 발행 INSERT에서 충돌 무시를 제거하고, 실행 행 잠금으로 동시 호출을 직렬화한 것이다.** 50만 유효 상품의 합성 데이터에서 INSERT+commit 중앙값이 **9.266초 → 6.764초(-27.0%)**였다. 적용 후 실제 `publish()`+commit은 3회에 **6.600/6.729/6.856초**였고 전체 상품 ID·순위·payload 차이는 0이었다. 재호출 no-op, 동시 호출, 미완료 배치 차단, 이전 발행본 보존, commit 응답 유실 재개는 집중 회귀 63개로 확인했다. [발행 계약](../ARCHITECTURE.md#증분과-발행)
 
@@ -69,8 +77,8 @@
 
 1. 실제 payload 폭p50/p95/p99·제공처/공급사 편중·옵션/90일 이력 fan-out·인증 표본/유효율을 집계한다. NULL·동점·미래 as_of·부적격도 포함한다.
 2. 같은 서버/스토리지 조건에서 100만→300만→500만→1,500만으로 확대하며 매 단계 실측으로 다음 시간/공간 중단 gate를 정한다. cold/warm 구분·조건별 최소3회·대안 ABBA. 테스트/백업/다른 benchmark를 동시에 돌리지 않는다.
-3. initial, 무변경 전체 발행, 가격만 변경, 공급사 편중/인증/소속/품절 변화, 90일 만료, 대량 합집합과 중단/재개를 측정한다. DB 처리와 별도 API 시간을 합쳐 일일 창을 확인한다.
-4. INSERT/완료UPDATE/commit, 실제 INSERT BUFFERS/WAL·checkpoint·temp I/O·락/청크 지연·peakRAM·복제 지연·autovacuum·동시 Spring p95를 기록한다. 전체 집합/동점 순위/payload 해시·미완료 차단·이전 완료본·commit 유실 재개를 확인한다.
+3. initial, 무변경 상위 1,000건 발행, 가격만 변경, 공급사 편중/인증/소속/품절 변화, 90일 만료, 대량 합집합과 중단/재개를 측정한다. DB 처리와 별도 API 시간을 합쳐 일일 창을 확인한다.
+4. INSERT/완료UPDATE/commit, 실제 INSERT BUFFERS/WAL·checkpoint·temp I/O·락/청크 지연·peakRAM·복제 지연·autovacuum·동시 Spring p95를 기록한다. 전체 점수 기준 상위 1,000건/동점 순위/payload 해시·미완료 차단·이전 완료본·commit 유실 재개를 확인한다.
 5. 용량 예산은 `상시 상품/옵션/90일 이벤트·이력/점수 + 보관 배치 수×실측 배치 + 동시 신규 배치 + peak WAL/복제 지연 + temp + 백업/복원 공간 + 합의된 안전 여유`. 각 heap/TOAST/인덱스를 직접 측정하며 보관 정책 없이는 용량 승인도 보류한다. 선형 환산만으로 운영 가능 판정을 내리지 않는다.
 
 [성능 재현 도구와 격리 DB 조건](../runbooks/MEASUREMENTS.md#격리-db-점수와-발행-성능-재현)

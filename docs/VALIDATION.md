@@ -4,6 +4,10 @@
 
 ## 현재 검증 결과
 
+**2026-12-30** · [홈 추천 저장 상한](validation/DATABASE_AND_SCORING.md#홈-추천-저장-상한) 적용 후 Python 3.12 단위 620개와 격리 PostgreSQL 16 통합 263개 통과. 합성 10만 건의 상위 1,000개 상품 ID·순위·내용은 이전 구현과 일치했다.
+
+**2026-12-30** · 59b021a의 추적 파일로 Python 3.12, 격리 PostgreSQL 16에서 단위 620개와 통합 262개, pip check를 통과했다. ARM64 Docker 에뮬레이션에서 psycopg 바이너리 로딩과 읽기 전용·비루트·무네트워크 plan을 확인했다. execute와 automatic_enabled가 모두 false이고 slots는 비었다. 서울 워크플로는 actionlint를 통과했다. 실제 GitHub 실행, AWS 환경 및 실상품 10만 건 측정은 포함하지 않았다.
+
 **2026-12-26** · `807217b` 기반 작업본에서 Python 3.12 새 가상환경으로 단위 620개, 격리 PostgreSQL 16 통합 262개가 모두 통과했다. `pip check`도 통과했다. 개발 도구인 pytest는 `requirements-dev.txt`로 분리했다. python-dotenv, requests와 전송 라이브러리의 최소 버전을 올린 뒤 설치 패키지 18개(pip 제외)를 [OSV](https://google.github.io/osv.dev/post-v1-querybatch/)에 대조해 일치하는 공지가 없었다. 운영 이미지의 설치 버전은 빌드 후 따로 확인한다.
 
 [실제 API 표본과 미해결 사항](validation/SUPPLIER_COLLECTION.md#배포-전-실제-api-표본)을 먼저 확인한다. 이번 표본은 별도 DB에 저장했고 기존 상품·발행본과 운영 설정은 바꾸지 않았다. 로컬 공동 예산 DB에는 [개발 정책](API_USAGE.md#chozy-내부-호출-예산)을 반영했다.

@@ -1,6 +1,9 @@
 """Supply home snapshot writes and completed-batch reads."""
 from product_data_collector.domain.scoring import VERSION
 
+# Match the existing read_supply_home SQL contract. Keep every score for re-ranking.
+HOME_LIMIT = 1000
+
 
 def publish(conn, run):
     """Single SQL transaction: rank snapshot + completion; no mutable master joins on reads."""
@@ -24,15 +27,19 @@ def publish(conn, run):
                  (run['run_id'], run['platform'], run['as_of'], VERSION))
     conn.execute("""INSERT INTO supply_home_items(batch_id,rank,product_id,payload)
       SELECT %s,row_number() OVER(ORDER BY home DESC,product_id),product_id,payload
-      FROM product_supply_scores WHERE platform=%s AND home IS NOT NULL
-      AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1',%s)""",
-                 (run['run_id'], run['platform'], run['as_of'], VERSION))
+      FROM (
+        SELECT home,product_id,payload FROM product_supply_scores
+        WHERE platform=%s AND home IS NOT NULL AND (payload->>'eligible')::boolean
+          AND as_of<=%s AND formula_version IN ('supply_v1',%s)
+        ORDER BY home DESC,product_id LIMIT %s
+      ) AS top_items""",
+                 (run['run_id'], run['platform'], run['as_of'], VERSION, HOME_LIMIT))
     conn.execute('UPDATE supply_home_batches SET completed_at=clock_timestamp(),item_count=(SELECT count(*) FROM supply_home_items WHERE batch_id=%s) WHERE batch_id=%s', (run['run_id'], run['run_id']))
 
 
 def read_published(conn, source, size=10):
     platform = {'DOMEME':'domeggook','OWNERCLAN':'ownerclan'}.get(source)
-    if platform is None or not 1<=size<=1000:
+    if platform is None or not 1<=size<=HOME_LIMIT:
         raise ValueError('Invalid source or size')
     row = conn.execute("""SELECT b.as_of,b.completed_at,b.batch_id,b.formula_version,
         COALESCE((SELECT jsonb_agg(i.payload || jsonb_build_object('rank',i.rank) ORDER BY i.rank)

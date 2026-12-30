@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from scripts.benchmarks import pipeline as b
+from product_data_collector.persistence.supply_publication import HOME_LIMIT
 from product_data_collector.persistence import scoring
 from product_data_collector.persistence.supply_scoring_schema import DDL
 
@@ -90,11 +91,11 @@ def run():
                 valid = c.execute("""SELECT count(*) AS n,min(rank) AS lo,max(rank) AS hi,
                   count(*) FILTER(WHERE payload->>'productId'<>product_id::text) AS mismatches
                   FROM supply_home_items""").fetchone()
-                assert (valid['n'], valid['lo'], valid['hi'], valid['mismatches']) == (size, 1, size, 0)
+                assert (valid['n'], valid['lo'], valid['hi'], valid['mismatches']) == (HOME_LIMIT, 1, HOME_LIMIT, 0)
                 # Exact expected rank for ties and every score, not just row count.
-                diffs = c.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores)
+                diffs = c.execute("""WITH expected AS (SELECT product_id,payload,row_number() OVER(ORDER BY home DESC,product_id) AS rank FROM product_supply_scores ORDER BY home DESC,product_id LIMIT %s)
                   SELECT count(*) AS n FROM expected e FULL JOIN supply_home_items i USING(product_id)
-                  WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""").fetchone()['n']
+                  WHERE e.rank IS DISTINCT FROM i.rank OR e.payload IS DISTINCT FROM i.payload""", (HOME_LIMIT,)).fetchone()['n']
                 assert diffs == 0
                 wal = c.execute('SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),%s) AS n', (before,)).fetchone()['n']
                 sizes = c.execute("SELECT pg_table_size('supply_home_items') AS heap_bytes,pg_indexes_size('supply_home_items') AS index_bytes").fetchone()
@@ -119,7 +120,7 @@ def run():
                   SELECT %s,row_number() OVER(ORDER BY home DESC,product_id),product_id,payload
                   FROM product_supply_scores WHERE platform='ownerclan' AND home IS NOT NULL
                   AND (payload->>'eligible')::boolean AND as_of<=%s AND formula_version IN ('supply_v1','supply_v2')
-                  ON CONFLICT DO NOTHING""", (rid, b.AT)).fetchone()
+                  ORDER BY home DESC,product_id LIMIT %s""", (rid, b.AT, HOME_LIMIT)).fetchone()
                 result['insert_plans'].append({'rows': size, 'target': target, 'plan': plan})
                 c.rollback()
                 save(result)
