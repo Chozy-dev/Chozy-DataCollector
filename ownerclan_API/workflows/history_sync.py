@@ -1,4 +1,5 @@
 """Durable history pages. API order and inclusive boundaries are deliberately unused."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import logging
@@ -10,7 +11,9 @@ from product_data_collector.common.collection_state import next_page_cursor, col
 from product_data_collector.domain.product_events import ownerclan_event, epoch, utc
 from product_data_collector.persistence import postgres_storage as pg
 from product_data_collector.persistence.product_events import save_events
-from product_data_collector.persistence.detail_refresh import claim_refreshes, complete_refresh, fail_refresh, request_refreshes
+from product_data_collector.persistence.detail_refresh import (
+    claim_refreshes, complete_refresh, complete_refresh_batch, fail_refresh, request_refreshes,
+)
 from ..api.queries import MAX_ITEMS_BY_KEYS, item_histories_query, items_by_keys_query
 from ..api.client import BULK_DETAIL_MIN_READ_TIMEOUT, OwnerclanGraphQLError, OwnerclanHttpError
 from ..api.factory import make_client
@@ -67,16 +70,16 @@ def collect_history(project_root, config, *, client=None, connection=None, mode=
     if not 1 <= config.incremental.page_size <= 1000:
         raise ValueError("Invalid history page size")
     path = config.output.state_dir / ("incremental-state.json" if mode == "daily" else f"{mode}-state.json")
-    with CheckpointLock(path.with_suffix(".lock")):
+    with CheckpointLock(path.with_suffix(".lock")), ThreadPoolExecutor(max_workers=1) as pool:
         if connection is None and not dry_run:
             with storage_connection(project_root) as conn:
                 return _collect(config, client or make_client(project_root, config), conn, path,
-                                mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress)
+                                mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress, pool)
         return _collect(config, client or make_client(project_root, config), connection, path,
-                        mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress)
+                        mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress, pool)
 
 
-def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress):
+def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, item_limit, dry_run, stop, progress, pool):
     state = load_state(path)
     end = millis(date_to or clock())
     overlap = max(config.incremental.overlap_minutes * 60000, 1)
@@ -96,6 +99,7 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
     failure = None
     pause = None
     seen = set(pending.get("seenCursors", []))
+    prefetched = None
     def checkpoint():
         if not dry_run:
             save_state(path, state)
@@ -115,8 +119,12 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
             scope = {"mode": mode, "from": lo - 1, "to": hi + 1, "source_api": "itemHistories"}
             after = pending["after"]
             try:
-                data = client.graphql(item_histories_query(first=config.incremental.page_size,
-                    after=after, date_from=lo - 1, date_to=hi + 1))
+                if prefetched is None:
+                    data = client.graphql(item_histories_query(first=config.incremental.page_size,
+                        after=after, date_from=lo - 1, date_to=hi + 1))
+                else:
+                    data = prefetched
+                    prefetched = None
             except OwnerclanGraphQLError as exc:
                 # Only this provider's explicit retention error can establish a gap.
                 if mode != "backfill" or "최대 3개월 이전" not in str(exc):
@@ -149,7 +157,16 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
                 else:
                     event.record()  # Validate entire selected page before any write.
                     events.append(event)
+            upcoming = None
             if not dry_run:
+                # Only read ahead within this fixed window, never across a partial page.
+                if (mode == "daily" and config.incremental.prefetch_pages and cursor
+                        and (page_limit is None or pages + 1 < page_limit)
+                        and (item_limit is None or count + len(selected) < item_limit)
+                        and len(seen) + 1 < 100000 and not stop()):
+                    query = item_histories_query(first=config.incremental.page_size,
+                        after=cursor, date_from=lo - 1, date_to=hi + 1)
+                    upcoming = pool.submit(client.graphql, query)
                 receipt = save_events(conn, events, scope=scope)
                 if receipt["confirmed_count"] != len(events):
                     raise RuntimeError("Event page save not confirmed")
@@ -171,6 +188,9 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
                 seen.clear()
             pending["seenCursors"] = sorted(seen)
             checkpoint()
+            if upcoming is not None:
+                # Join before progress callbacks touch the shared request observer.
+                prefetched = upcoming.result()
             if progress:
                 progress("history", pending["processedCount"], None)
             if pending["windowFrom"] >= pending["to"]:
@@ -202,7 +222,7 @@ def _collect(config, client, conn, path, mode, date_from, date_to, page_limit, i
 
 def refresh_details(project_root, config, *, client=None, connection=None, limit=None,
                     stop=lambda: False, progress=None, defer_transient=False):
-    """Fetch up to 100 claimed keys, then commit each product independently.
+    """Fetch up to 100 claimed keys and isolate any failed writes by product.
 
     Response order is irrelevant. Only missing keys get one bounded supplemental
     request; API failures stop this invocation and retain unfinished versions.
@@ -261,6 +281,18 @@ def refresh_details(project_root, config, *, client=None, connection=None, limit
                 halted = not deferred or consecutive_timeouts >= 2
                 break
             consecutive_timeouts = 0
+            if config.incremental.batch_detail_writes and len(items) > 1:
+                try:
+                    pairs = [(pending[key], normalize_item(item, observed)) for key, item in items.items()]
+                    complete_refresh_batch(connection, pairs, collected_at=observed)
+                except Exception as exc:
+                    # Reuse the response, not the API. Single writes reconcile lost commit replies.
+                    LOGGER.warning("Retrying detail writes individually: %s", type(exc).__name__)
+                else:
+                    success += len(items)
+                    for key in items:
+                        del pending[key]
+                    items = {}
             for key, item in items.items():
                 claim = pending.pop(key)
                 try:

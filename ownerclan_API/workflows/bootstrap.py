@@ -1,4 +1,6 @@
 """Resumable full catalogue observation plus independently durable history catch-up."""
+from concurrent.futures import ThreadPoolExecutor
+
 from ..api.factory import make_client
 from ..api.queries import all_items_query
 from ..api.client import OwnerclanGraphQLError
@@ -9,7 +11,7 @@ from product_data_collector.persistence.postgres_storage import save_products_wi
 from .history_sync import collect_history, clock, failure_reason
 
 
-def _fetch_catalogue_page(client, *, first, after, seen):
+def _fetch_catalogue_page(client, *, first, after):
     try:
         data = client.graphql(all_items_query(first=first, after=after))
     except OwnerclanGraphQLError as exc:
@@ -17,13 +19,7 @@ def _fetch_catalogue_page(client, *, first, after, seen):
             raise
         data = client.graphql(all_items_query(first=first, after=after, minimal=True))
 
-    nodes, info = extract_connection_items(data, "allItems")
-    cursor = next_page_cursor(info, after, seen)
-    if cursor and not nodes:
-        raise ValueError("Empty non-terminal catalogue page")
-    if any(not node.get("key") for node in nodes):
-        raise ValueError("Catalogue item missing key")
-    return nodes, cursor
+    return extract_connection_items(data, "allItems")
 
 
 def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=False, mode="bootstrap",
@@ -41,7 +37,7 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
         raise ValueError("Invalid catalogue mode")
     path = config.output.state_dir / f"{mode}-state.json"
     client = client or make_client(project_root, config)
-    with CheckpointLock(path.with_suffix(".lock")):
+    with CheckpointLock(path.with_suffix(".lock")), ThreadPoolExecutor(max_workers=1) as pool:
         state = load_state(path)
         if state.get("completed") and mode == "bootstrap":
             return {"status": "completed", "failureCount": 0, "snapshotComplete": True}
@@ -53,6 +49,8 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
                 save_state(path, state)
         checkpoint()
         pages = 0
+        prefetched = None
+        first = config.incremental.page_size
         seen = set(state.get("seenCursors", []))
         def capture(**kwargs):
             return collect_history(project_root, config, client=client, dry_run=dry_run, stop=stop, **kwargs)
@@ -70,9 +68,21 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
                     return collection_outcome(pause_reason="shutdown")
                 if len(seen) >= 100000:
                     raise ValueError("Catalogue pagination safety ceiling reached")
-                nodes, cursor = _fetch_catalogue_page(
-                    client, first=config.incremental.page_size, after=state["after"], seen=seen
-                )
+                if prefetched is None:
+                    nodes, info = _fetch_catalogue_page(client, first=first, after=state["after"])
+                else:
+                    nodes, info = prefetched
+                    prefetched = None
+                cursor = next_page_cursor(info, state["after"], seen)
+                if cursor and not nodes:
+                    raise ValueError("Empty non-terminal catalogue page")
+                if any(not node.get("key") for node in nodes):
+                    raise ValueError("Catalogue item missing key")
+                upcoming = None
+                if (config.incremental.prefetch_pages and not dry_run and cursor
+                        and (page_limit is None or pages + 1 < page_limit)
+                        and len(seen) + 1 < 100000 and not stop()):
+                    upcoming = pool.submit(_fetch_catalogue_page, client, first=first, after=cursor)
                 products = [normalize_item(node, state["startedAt"]) for node in nodes]
                 if not dry_run:
                     receipt = save_products_with_raw_samples_if_enabled(project_root=project_root,
@@ -85,6 +95,11 @@ def bootstrap(project_root, config, *, client=None, page_limit=None, dry_run=Fal
                 state["seenCursors"] = sorted(seen)
                 pages += 1
                 checkpoint()
+                # Finish the only outstanding HTTP call before history reuses the client.
+                # A failed fetch leaves the just-committed page checkpoint intact.
+                if upcoming is not None:
+                    prefetched = upcoming.result()
+                    upcoming = None
                 if progress:
                     progress("catalogue", state["processedCount"], None)
                 history = capture()

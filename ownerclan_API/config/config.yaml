@@ -2,6 +2,8 @@ environment: production
 
 incremental:
   page_size: 500
+  prefetch_pages: true
+  batch_detail_writes: true
   overlap_minutes: 120
   # Legacy allItems recovery flag only; daily always persists itemHistories.
   include_item_histories: false

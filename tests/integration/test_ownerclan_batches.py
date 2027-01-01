@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import re
 from datetime import timedelta
 
@@ -18,8 +19,10 @@ def request(db, keys):
     request_refreshes(db, "ownerclan", keys, observed_at=utc(hs.clock()) - timedelta(seconds=1), scope={})
 
 
-def run(db, tmp_path, client, **kwargs):
-    return hs.refresh_details(tmp_path, _config(tmp_path), connection=db, client=client, **kwargs)
+def run(db, tmp_path, client, *, batch=False, **kwargs):
+    cfg = _config(tmp_path)
+    cfg = replace(cfg, incremental=replace(cfg.incremental, batch_detail_writes=batch))
+    return hs.refresh_details(tmp_path, cfg, connection=db, client=client, **kwargs)
 
 
 def work(db, key):
@@ -47,11 +50,15 @@ def test_101_details_use_two_batches_and_completed_work_is_not_fetched_again(db,
     assert run(db, tmp_path, Client())["successCount"] == 0
 
 
-def test_partial_missing_commits_success_and_resume_fetches_only_unfinished_key(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("batch", [False, True])
+def test_partial_missing_commits_success_and_resume_fetches_only_unfinished_key(db, tmp_path, monkeypatch, batch):
     monkeypatch.setattr(hs.time, "sleep", lambda _: None)
     request(db, ["A", "B", "C"])
-    client = Client({"itemsByKeys": [_item("A"), None]}, {"itemsByKeys": [_item("B")]})
-    result = run(db, tmp_path, client)
+    client = (Client({"itemsByKeys": [_item("A"), None, _item("B")]}, {"itemsByKeys": []})
+              if batch else Client({"itemsByKeys": [_item("A"), None]}, {"itemsByKeys": [_item("B")]}))
+    result = run(db, tmp_path, client, batch=batch)
+    if batch:
+        assert 'keys: ["C"]' in client.queries[1]
     assert result["successCount"] == 2 and result["failureCount"] == result["pendingCount"] == 1
     assert work(db, "A")["completed_version"] == work(db, "B")["completed_version"] == 1
     assert work(db, "C")["completed_version"] == 0
@@ -64,7 +71,8 @@ def test_partial_missing_commits_success_and_resume_fetches_only_unfinished_key(
     assert db.execute("SELECT count(*) AS n FROM product_history").fetchone()["n"] == 3
 
 
-def test_request_arriving_during_bulk_fetch_stays_pending_after_old_version_completes(db, tmp_path):
+@pytest.mark.parametrize("batch", [False, True])
+def test_request_arriving_during_bulk_fetch_stays_pending_after_old_version_completes(db, tmp_path, batch, monkeypatch):
     request(db, ["A", "B"])
 
     class MoreWork:
@@ -72,7 +80,10 @@ def test_request_arriving_during_bulk_fetch_stays_pending_after_old_version_comp
             request_refreshes(db, "ownerclan", ["A"], observed_at=hs.clock(), scope={"new": True})
             return {"itemsByKeys": [_item("A"), _item("B")]}
 
-    result = run(db, tmp_path, MoreWork())
+    with monkeypatch.context() as patch:
+        if batch:
+            patch.setattr(hs, "complete_refresh", lambda *a, **kw: pytest.fail("unexpected fallback"))
+        result = run(db, tmp_path, MoreWork(), batch=batch)
     assert result["pendingCount"] == 1 and not result["detailRefreshComplete"]
     target = work(db, "A")
     assert target["requested_version"] == 2 and target["completed_version"] == 1
@@ -81,14 +92,35 @@ def test_request_arriving_during_bulk_fetch_stays_pending_after_old_version_comp
     assert work(db, "A")["completed_version"] == 2
 
 
-def test_one_db_constraint_failure_preserves_other_products_and_retry_state(db, tmp_path):
+@pytest.mark.parametrize("batch", [False, True])
+def test_one_db_constraint_failure_preserves_other_products_and_retry_state(db, tmp_path, batch):
     request(db, ["A", "B", "C"])
     db.execute("ALTER TABLE products ADD CONSTRAINT reject_bad_name CHECK (product_name<>'bad')")
     db.commit()
-    result = run(db, tmp_path, Client({"itemsByKeys": [_item("A"), {**_item("B"), "name": "bad"}, _item("C")]}))
+    client = Client({"itemsByKeys": [_item("A"), {**_item("B"), "name": "bad"}, _item("C")]})
+    result = run(db, tmp_path, client, batch=batch)
+    assert len(client.queries) == 1
     assert result["successCount"] == 2 and result["failureCount"] == 1
     assert {row["external_product_id"] for row in db.execute("SELECT external_product_id FROM products")} == {"A", "C"}
     assert work(db, "B")["completed_version"] == 0 and work(db, "B")["failure_count"] == 1
+
+
+def test_lost_batch_commit_reply_reconciles_without_duplicate_writes(db, tmp_path, monkeypatch):
+    request(db, ["A", "B"])
+    original = hs.complete_refresh_batch
+    replies = []
+
+    def lost(*args, **kwargs):
+        original(*args, **kwargs)
+        replies.append("committed")
+        raise RuntimeError("commit response lost")
+
+    monkeypatch.setattr(hs, "complete_refresh_batch", lost)
+    client = Client({"itemsByKeys": [_item("B"), _item("A")]})
+    result = run(db, tmp_path, client, batch=True)
+    assert replies == ["committed"] and len(client.queries) == 1
+    assert result["detailRefreshComplete"] and result["successCount"] == 2
+    assert db.execute("SELECT count(*) AS n FROM product_history").fetchone()["n"] == 2
 
 
 def test_lost_completion_reply_reconciles_committed_item_and_continues_batch(db, tmp_path, monkeypatch):
@@ -106,8 +138,9 @@ def test_lost_completion_reply_reconciles_committed_item_and_continues_batch(db,
     assert db.execute("SELECT count(*) AS n FROM product_history").fetchone()["n"] == 2
 
 
+@pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("new_owner_completes", [False, True])
-def test_stale_bulk_lease_never_overwrites_or_releases_new_owners_work(db, tmp_path, new_owner_completes):
+def test_stale_bulk_lease_never_overwrites_or_releases_new_owners_work(db, tmp_path, new_owner_completes, batch):
     request(db, ["A", "B"])
     new_claim = []
 
@@ -123,7 +156,7 @@ def test_stale_bulk_lease_never_overwrites_or_releases_new_owners_work(db, tmp_p
                 complete_refresh(db, claim, product, collected_at=observed)
             return {"itemsByKeys": [{**_item("A"), "name": "stale response"}, _item("B")]}
 
-    result = run(db, tmp_path, Reclaimed())
+    result = run(db, tmp_path, Reclaimed(), batch=batch)
     target = work(db, "A")
     if new_owner_completes:
         assert result["detailRefreshComplete"]

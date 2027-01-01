@@ -4,6 +4,12 @@
 
 ## 현재 검증 결과
 
+**2027-01-02 05:16:12~05:45:00 KST** · 오너클랜 실계정, Windows, 폐기용 PostgreSQL 16에서 28분 48초간 비교했다. 로컬 공동 예산에 인증 7회, 목록 51회, 이력 284회, 상세 145회를 예약했다. 487회 모두 HTTP 200이고 계정 차단은 없었다. 상세 키 미반환은 별도 집계했다. [최초 수집](validation/OWNERCLAN_INITIAL.md#실계정-최초-수집과-이력-재조회-비용) 기본 중복 구간에서는 개선이 작았고, [일일 표본](validation/OWNERCLAN_DAILY.md#실계정-변경분-교차-비교)은 첫 처리 시간만 30.1% 감소했다. 전체 적재나 하루치 발행을 완료한 결과는 아니다. 근거는 `artifacts/experiments/owner-live-0102-0515/`의 `log.jsonl`, `checks.json`, `summary.json`이다. 임시 DB와 상태 디렉터리는 폐기했다.
+
+**2027-01-02** · 오너클랜 [목록·이력 미리 읽기와 상세 일괄 저장 비교](validation/OWNERCLAN_DAILY.md#최초-수집과-일일-갱신-최적화). 단위 630개 통과. 격리 PostgreSQL 16에서 기존 통합 263개 통과 후 추가 사례를 포함해 오너클랜 관련 3개 파일 24개를 다시 검증했다. 중복되는 테스트 수는 합산하지 않는다.
+
+**2027-01-02** · Windows 로컬에서 오너클랜 [목록·이력·상세 응답](validation/OWNERCLAN_DAILY.md#로컬-응답-재확인)과 [페이지 크기별 저장 속도](validation/OWNERCLAN_INITIAL.md#로컬-페이지-크기-비교)를 확인했다. 격리 PostgreSQL 16에서 `pytest tests/integration -k "ownerclan or options"` 38개 통과. 전체 적재와 일일 발행은 이번 측정에서 제외했다.
+
 **2026-12-30** · [홈 추천 저장 상한](validation/DATABASE_AND_SCORING.md#홈-추천-저장-상한) 적용 후 Python 3.12 단위 620개와 격리 PostgreSQL 16 통합 263개 통과. 합성 10만 건의 상위 1,000개 상품 ID·순위·내용은 이전 구현과 일치했다.
 
 **2026-12-30** · 59b021a의 추적 파일로 Python 3.12, 격리 PostgreSQL 16에서 단위 620개와 통합 262개, pip check를 통과했다. ARM64 Docker 에뮬레이션에서 psycopg 바이너리 로딩과 읽기 전용·비루트·무네트워크 plan을 확인했다. execute와 automatic_enabled가 모두 false이고 slots는 비었다. 서울 워크플로는 actionlint를 통과했다. 실제 GitHub 실행, AWS 환경 및 실상품 10만 건 측정은 포함하지 않았다.
