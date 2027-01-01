@@ -108,6 +108,8 @@ retry는 같은 scope·기준시각을 유지한다. supersede는 기존 실패 
 
 ### 오너클랜 호출 속도와 오류 후 재개
 
+`ownerclan_API/config/config.yaml`의 `incremental.prefetch_pages`는 목록·일일 이력을 한 페이지 앞서 읽고, `incremental.batch_detail_writes`는 반환된 상세를 묶어서 저장한다. 기본 파일에서는 둘 다 켜져 있다. 기존 별도 설정 파일에 키가 없거나 해당 값을 `false`로 지정하면 각각 순차 조회와 상품별 저장을 사용한다. 페이지 크기와 HTTP 호출 상한은 별도 설정이다. 중단 시 이미 시작한 한 건의 조회가 끝날 때까지 기다릴 수 있다.
+
 제공처 안내는 [API_USAGE](API_USAGE.md#외부-api-호출-한도), 시도·확보 수는 [VALIDATION](validation/OWNERCLAN_DAILY.md#오너클랜-호출-정책과-하루-1만-상품-조사)에 있다. 아래 수치는 내부 운영 권고로, 배포 전 계정 상태와 함께 검토한다.
 
 - 회복 확인은 계정 합산30RPM 이하, 정상 확인 후 권고60RPM(worker1·최대100개). 120RPM은 공동사용/정상응답을 확인한 뒤 별도 지속 검증할 후보일 뿐이다. 응답이 느리면 시작 간격을 응답 뒤 추가로 매번 더하지 않는다.

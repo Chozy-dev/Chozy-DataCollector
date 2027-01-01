@@ -20,6 +20,8 @@ class IncrementalConfig:
     page_size: int
     overlap_minutes: int
     include_item_histories: bool
+    prefetch_pages: bool = False
+    batch_detail_writes: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,9 @@ def load_config(path: Path, project_root: Path | None = None) -> OwnerclanConfig
         raise ValueError("environment must be sandbox or production")
 
     incremental = _mapping(payload, "incremental")
+    for flag in ("prefetch_pages", "batch_detail_writes"):
+        if not isinstance(incremental.get(flag, False), bool):
+            raise ValueError(f"incremental.{flag} must be a boolean")
     request = _mapping(payload, "request")
     output = _mapping(payload, "output")
     timezone = str(payload.get("timezone") or "Asia/Seoul")
@@ -93,6 +98,8 @@ def load_config(path: Path, project_root: Path | None = None) -> OwnerclanConfig
             page_size=page_size,
             overlap_minutes=max(int(incremental.get("overlap_minutes", 120)), 0),
             include_item_histories=bool(incremental.get("include_item_histories", False)),
+            prefetch_pages=incremental.get("prefetch_pages", False),
+            batch_detail_writes=incremental.get("batch_detail_writes", False),
         ),
         request=RequestConfig(
             interval_seconds=max(float(request.get("interval_seconds", 1.0)), 0.0),
